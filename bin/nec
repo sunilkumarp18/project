@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Launch the local voice assistant.
+# Works from the project checkout as well as from a symlink on PATH.
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ $SOURCE != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+ROOT="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
+
+if command -v bun >/dev/null 2>&1; then
+  BUN="bun"
+elif [ -n "${FREEBUFF_BUN:-}" ] && [ -x "$FREEBUFF_BUN" ]; then
+  BUN="$FREEBUFF_BUN"
+elif [ -x "$HOME/.bun/bin/bun" ]; then
+  BUN="$HOME/.bun/bin/bun"
+else
+  echo "nec: bun is required (https://bun.sh)" >&2
+  exit 1
+fi
+
+exec "$BUN" "$ROOT/src/cli.ts" "$@"

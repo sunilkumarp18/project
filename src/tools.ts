@@ -1,0 +1,352 @@
+import { spawnSync } from "node:child_process";
+import {
+    copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { HOME, TMP_DIR, collapseHome, resolveUserPath } from "./paths.ts";
+import { audit, canRead, canWrite, isDenied, realPath } from "./policy.ts";
+import { ensureIndex, searchIndex, type DirIndex } from "./indexer.ts";
+import type { Config } from "./config.ts";
+
+export type ToolName =
+    | "list_all_directories"
+    | "list_directory"
+    | "find_files"
+    | "read_file"
+    | "write_file"
+    | "search_text";
+
+export interface ToolResult {
+    ok: boolean;
+    text: string;
+    path?: string;
+}
+
+const SKIP = new Set([
+    "node_modules", ".git", ".cache", ".npm", ".bun", ".cargo", ".rustup", ".gradle", ".m2",
+    "__pycache__", ".venv", "venv", ".next", ".wrangler", "snap", ".var", ".thumbnails",
+    ".Trash", ".mozilla", ".thunderbird", ".wine", ".local", ".config",
+]);
+
+function fmtSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes}B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
+    return `${(bytes / 1024 / 1024).toFixed(1)}MB`;
+}
+
+function fmtTime(ms: number): string {
+    return new Date(ms).toISOString().slice(0, 10);
+}
+
+function relToHome(abs: string): string {
+    return collapseHome(abs);
+}
+
+/** List the directory index (optionally filtered) - answers "which directories exist?". */
+export function toolListAllDirectories(cfg: Config, args: { query?: string; limit?: number }): ToolResult {
+    const index: DirIndex = ensureIndex(cfg);
+    const limit = Math.min(Math.max(args.limit ?? 15, 1), 200);
+    const query = (args.query ?? "").trim();
+    const hits = query ? searchIndex(index, query, limit) : index.dirs.slice(0, limit);
+    if (!hits.length) {
+        return {
+            ok: true,
+            text: `No directory matches "${query}". The index holds ${index.count} directories built ${index.builtAt}.`,
+        };
+    }
+    const lines = hits.map((h) => `${h.p}/`);
+    return {
+        ok: true,
+        text: `${hits.length} of ${index.count} indexed directories${query ? ` matching "${query}"` : ""}:\n${lines.join("\n")}`,
+    };
+}
+
+/** Read one directory listing with sizes. */
+export function toolListDirectory(cfg: Config, args: { path?: string }): ToolResult {
+    const target = realPath(args.path && args.path.trim() ? args.path : "~");
+    const check = canRead(target);
+    if (!check.ok) {
+        audit({ tool: "list_directory", ok: false, detail: check.reason ?? "denied", path: relToHome(target) });
+        return { ok: false, text: `Cannot list ${relToHome(target)}: ${check.reason}` };
+    }
+    const st = statSync(target);
+    if (!st.isDirectory()) return { ok: false, text: `${relToHome(target)} is a file, not a directory` };
+    const entries = readdirSync(target, { withFileTypes: true })
+        .filter((e) => !isDenied(join(target, e.name)))
+        .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
+    const shown = entries.slice(0, 100);
+    const lines = shown.map((e) => {
+        if (e.isDirectory()) return `dir   ${e.name}/`;
+        if (e.isSymbolicLink()) return `link  ${e.name} -> ${readlinkSafe(join(target, e.name))}`;
+        let size = 0;
+        let mtime = 0;
+        try {
+            const s = statSync(join(target, e.name));
+            size = s.size;
+            mtime = s.mtimeMs;
+        } catch { /* ignore */ }
+        return `file  ${e.name} (${fmtSize(size)}, ${fmtTime(mtime)})`;
+    });
+    audit({ tool: "list_directory", ok: true, detail: `${entries.length} entries`, path: relToHome(target) });
+    const more = entries.length > shown.length ? `\n... and ${entries.length - shown.length} more` : "";
+    return {
+        ok: true,
+        path: relToHome(target),
+        text: `${relToHome(target)} contains ${entries.length} entries:\n${lines.join("\n")}${more}`,
+    };
+}
+
+function readlinkSafe(p: string): string {
+    try {
+        return collapseHome(readlinkSync(p));
+    } catch {
+        return "?";
+    }
+}
+
+interface Found {
+    path: string;
+    isDir: boolean;
+    size: number;
+    mtime: number;
+}
+
+/** Walk a subtree looking for names containing (or globbing) a query. */
+export function toolFindFiles(cfg: Config, args: {
+    query?: string;
+    under?: string;
+    kind?: "file" | "dir" | "any";
+    limit?: number;
+    maxDepth?: number;
+}): ToolResult {
+    const root = realPath(args.under && args.under.trim() ? args.under : "~");
+    const rootCheck = canRead(root);
+    if (!rootCheck.ok) return { ok: false, text: `Cannot search ${relToHome(root)}: ${rootCheck.reason}` };
+    const query = (args.query ?? "").trim().toLowerCase();
+    const limit = Math.min(Math.max(args.limit ?? 25, 1), 100);
+    const maxDepth = Math.min(Math.max(args.maxDepth ?? 6, 1), 12);
+    const kind = args.kind ?? "any";
+    const isGlob = /[*?]/.test(query);
+    let re: RegExp | null = null;
+    if (isGlob) {
+        const escaped = query.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+        re = new RegExp(`^${escaped}$`);
+    }
+    const matches: Found[] = [];
+    const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
+    let scanned = 0;
+
+    while (queue.length && matches.length < limit && scanned < 40000) {
+        const { dir, depth } = queue.shift()!;
+        let entries: import("node:fs").Dirent[];
+        try {
+            entries = readdirSync(dir, { withFileTypes: true });
+        } catch {
+            continue;
+        }
+        for (const e of entries) {
+            scanned++;
+            const abs = join(dir, e.name);
+            if (isDenied(abs)) continue;
+            const isDir = e.isDirectory() && !e.isSymbolicLink();
+            const lower = e.name.toLowerCase();
+            const hitName = query
+                ? (re ? re.test(lower) : lower.includes(query))
+                : true;
+            if (hitName && (kind === "any" || (kind === "dir" ? isDir : !isDir))) {
+                let size = 0;
+                let mtime = 0;
+                try {
+                    const s = statSync(abs);
+                    size = s.size;
+                    mtime = s.mtimeMs;
+                } catch { /* ignore */ }
+                matches.push({ path: abs, isDir, size, mtime });
+                if (matches.length >= limit) break;
+            }
+            if (isDir && depth < maxDepth && !SKIP.has(e.name) && !e.name.startsWith(".")) {
+                queue.push({ dir: abs, depth: depth + 1 });
+            }
+        }
+    }
+
+    audit({ tool: "find_files", ok: true, detail: `query="${query}" hits=${matches.length}`, path: relToHome(root) });
+    if (!matches.length) {
+        return { ok: true, text: `No ${kind === "any" ? "files or folders" : kind + "s"} matching "${query}" under ${relToHome(root)} (scanned ${scanned} entries).` };
+    }
+    const lines = matches.map((m) => {
+        const short = collapseHome(m.path);
+        return m.isDir ? `${short}/` : `${short} (${fmtSize(m.size)}, ${fmtTime(m.mtime)})`;
+    });
+    return { ok: true, text: `Found ${matches.length} match(es) under ${relToHome(root)}:\n${lines.join("\n")}` };
+}
+
+/** Read a text file, subject to the read policy. */
+export function toolReadFile(cfg: Config, args: { path: string; maxBytes?: number }): ToolResult {
+    const target = realPath(args.path ?? "");
+    const check = canRead(target);
+    if (!check.ok) {
+        audit({ tool: "read_file", ok: false, detail: check.reason ?? "denied", path: relToHome(target) });
+        return { ok: false, text: `Refused: ${check.reason}` };
+    }
+    const st = statSync(target);
+    if (st.isDirectory()) return { ok: false, text: `${relToHome(target)} is a directory; use list_directory` };
+    const cap = Math.min(Math.max(args.maxBytes ?? 60000, 200), 400000);
+    const buf = readFileSync(target);
+    const slice = buf.subarray(0, cap);
+    if (slice.includes(0)) return { ok: false, text: `${relToHome(target)} looks like a binary file (${fmtSize(st.size)}), not text` };
+    const text = slice.toString("utf8");
+    const truncated = buf.length > slice.length;
+    audit({ tool: "read_file", ok: true, detail: `${slice.length} bytes`, path: relToHome(target) });
+    return {
+        ok: true,
+        path: relToHome(target),
+        text:
+            `Contents of ${relToHome(target)} (${st.size} bytes${truncated ? ", truncated" : ""}):\n` +
+            "```\n" + text + "\n```",
+    };
+}
+
+/** Write a file - only when the exact path (or its glob) is on the write allowlist. */
+export function toolWriteFile(cfg: Config, args: { path: string; content: string }): ToolResult {
+    const target = realPath(args.path ?? "");
+    const check = canWrite(target);
+    if (!check.ok) {
+        audit({ tool: "write_file", ok: false, detail: check.reason ?? "denied", path: relToHome(target) });
+        return { ok: false, text: `Refused: ${check.reason}` };
+    }
+    const content = String(args.content ?? "");
+    if (Buffer.byteLength(content) > 1_000_000) return { ok: false, text: "Refused: content larger than 1 MB" };
+    const existed = existsSync(target);
+    let backup: string | null = null;
+    if (existed) {
+        backup = `${target}.bak`;
+        copyFileSync(target, backup);
+    } else {
+        mkdirSync(dirname(target), { recursive: true });
+    }
+    // Write a sibling temp file so the final rename stays on one filesystem (atomic).
+    const tmp = join(dirname(target), `.${basename(target)}.nec-${process.pid}.tmp`);
+    writeFileSync(tmp, content, "utf8");
+    renameSync(tmp, target);
+    const now = statSync(target);
+    const lines = content.split("\n").length;
+    audit({
+        tool: "write_file",
+        ok: true,
+        detail: `${existed ? "updated" : "created"} ${now.size} bytes${backup ? ` (backup ${basename(backup)})` : ""}`,
+        path: relToHome(target),
+    });
+    return {
+        ok: true,
+        path: relToHome(target),
+        text: `${existed ? "Updated" : "Created"} ${relToHome(target)}: ${now.size} bytes, ${lines} line(s).` +
+            (backup ? ` Previous version saved to ${collapseHome(backup)}.` : ""),
+    };
+}
+
+/** Case-insensitive text search. Uses ripgrep when present, otherwise a bounded JS walk. */
+export function toolSearchText(cfg: Config, args: { query: string; under?: string; limit?: number }): ToolResult {
+    const root = realPath(args.under && args.under.trim() ? args.under : "~");
+    const check = canRead(root);
+    if (!check.ok) return { ok: false, text: `Cannot search ${relToHome(root)}: ${check.reason}` };
+    const query = (args.query ?? "").trim();
+    if (!query) return { ok: false, text: "Refused: empty search query" };
+    const limit = Math.min(Math.max(args.limit ?? 40, 1), 200);
+    const rg = Bun.which("rg");
+
+    if (rg) {
+        const res = spawnSync(rg, [
+            "--line-number", "--no-heading", "--color", "never", "--smart-case",
+            "--max-columns", "240", "--max-count", "6",
+            "-g", "!node_modules", "-g", "!.git", "-g", "!.cache", "-g", "!.local",
+            "-g", "!*.pem", "-g", "!*.key", "-g", "!.env", "-g", "!.env.*",
+            "--", query, root,
+        ], { encoding: "utf8", timeout: 20000, maxBuffer: 8 * 1024 * 1024 });
+        const out = (res.stdout ?? "").split("\n").filter(Boolean).slice(0, limit);
+        audit({ tool: "search_text", ok: true, detail: `rg "${query}" hits=${out.length}`, path: relToHome(root) });
+        if (!out.length) return { ok: true, text: `No matches for "${query}" under ${relToHome(root)}.` };
+        const pretty = out.map((line) => line.replace(HOME + "/", "~/")).join("\n");
+        return { ok: true, text: `${out.length} match line(s) for "${query}":\n${pretty}` };
+    }
+
+    const hits: string[] = [];
+    const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
+    while (queue.length && hits.length < limit) {
+        const { dir, depth } = queue.shift()!;
+        let entries: import("node:fs").Dirent[];
+        try {
+            entries = readdirSync(dir, { withFileTypes: true });
+        } catch {
+            continue;
+        }
+        for (const e of entries) {
+            const abs = join(dir, e.name);
+            if (isDenied(abs)) continue;
+            if (e.isDirectory() && !e.isSymbolicLink()) {
+                if (depth < 6 && !SKIP.has(e.name) && !e.name.startsWith(".")) queue.push({ dir: abs, depth: depth + 1 });
+                continue;
+            }
+            let st: import("node:fs").Stats;
+            try {
+                st = statSync(abs);
+            } catch {
+                continue;
+            }
+            if (!st.isFile() || st.size > 1_000_000) continue;
+            let text: string;
+            try {
+                text = readFileSync(abs, "utf8");
+            } catch {
+                continue;
+            }
+            if (text.includes("\0")) continue;
+            const lines = text.split("\n");
+            for (let i = 0; i < lines.length && hits.length < limit; i++) {
+                if (lines[i].toLowerCase().includes(query.toLowerCase())) {
+                    hits.push(`${collapseHome(abs)}:${i + 1}: ${lines[i].trim().slice(0, 200)}`);
+                }
+            }
+            if (hits.length >= limit) break;
+        }
+    }
+    audit({ tool: "search_text", ok: true, detail: `js "${query}" hits=${hits.length}`, path: relToHome(root) });
+    if (!hits.length) return { ok: true, text: `No matches for "${query}" under ${relToHome(root)}.` };
+    return { ok: true, text: `${hits.length} match line(s) for "${query}":\n${hits.join("\n")}` };
+}
+
+export function runTool(cfg: Config, name: string, args: Record<string, unknown>): ToolResult {
+    const a = args ?? {};
+    switch (name) {
+        case "list_all_directories":
+            return toolListAllDirectories(cfg, { query: a.query as string | undefined, limit: a.limit as number | undefined });
+        case "list_directory":
+            return toolListDirectory(cfg, { path: a.path as string | undefined });
+        case "find_files":
+            return toolFindFiles(cfg, {
+                query: a.query as string | undefined,
+                under: a.under as string | undefined,
+                kind: a.kind as "file" | "dir" | "any" | undefined,
+                limit: a.limit as number | undefined,
+                maxDepth: a.maxDepth as number | undefined,
+            });
+        case "read_file":
+            return toolReadFile(cfg, { path: String(a.path ?? ""), maxBytes: a.maxBytes as number | undefined });
+        case "write_file":
+            return toolWriteFile(cfg, { path: String(a.path ?? ""), content: String(a.content ?? "") });
+        case "search_text":
+            return toolSearchText(cfg, { query: String(a.query ?? ""), under: a.under as string | undefined, limit: a.limit as number | undefined });
+        default:
+            return { ok: false, text: `Unknown tool "${name}". Available: list_all_directories, list_directory, find_files, read_file, write_file, search_text.` };
+    }
+}
+
+export const TOOL_SPEC = `Tools (JSON args):
+- list_all_directories {"query"?: string, "limit"?: number} — search the directory index of the whole home folder.
+- list_directory {"path": string} — list one directory (default "~").
+- find_files {"query": string, "under"?: string, "kind"?: "file"|"dir"|"any", "limit"?: number} — search by name.
+- read_file {"path": string, "maxBytes"?: number} — read a text file (authorisation enforced).
+- write_file {"path": string, "content": string} — only works for paths the user authorised.
+- search_text {"query": string, "under"?: string, "limit"?: number} — grep file contents.
+
+Paths use ~ for the home folder and relative paths resolve against ~.`;

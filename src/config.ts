@@ -1,0 +1,152 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { CONFIG_FILE, HOME, MODELS_DIR, TMP_DIR, VOICES_DIR, DATA_DIR } from "./paths.ts";
+
+export interface SttConfig {
+    binary: string;
+    model: string;
+    language: string;
+    threads: number;
+}
+
+export interface TtsConfig {
+    binary: string;
+    voice: string;
+    speaker: number;
+    /** "pw-play", "aplay", "ffplay" or "none" (prints instead of speaking). */
+    player: string;
+    enabled: boolean;
+}
+
+export interface LlmConfig {
+    /** "auto" probes a local llama.cpp/ollama server, then API keys. "off" forces the offline parser. */
+    provider: "auto" | "local" | "openai" | "anthropic" | "off";
+    baseUrl: string;
+    model: string;
+    apiKeyEnv: string;
+    maxTokens: number;
+    temperature: number;
+    /** Use the built-in rule parser as fallback when no model answers. */
+    allowFallback: boolean;
+}
+
+export interface VoiceConfig {
+    /** Recording command; uses ALSA arecord by default. */
+    recorder: string;
+    /** Silence threshold in dBFS (overrides auto-calibration when set). */
+    silenceDb: number | null;
+    maxSeconds: number;
+    /** Stop listening if no speech starts within this many seconds. */
+    waitSeconds: number;
+    /** Trailing silence that ends an utterance. */
+    hangoverMs: number;
+}
+
+export interface PolicyConfig {
+    /** Directories the assistant may read from (globs allowed). */
+    readRoots: string[];
+    /** Exact files or globs the assistant may write to. Empty by default. */
+    writeAllow: string[];
+    /** Extra names/paths to block, on top of the built-in deny list. */
+    deny: string[];
+}
+
+export interface Config {
+    name: string;
+    stt: SttConfig;
+    tts: TtsConfig;
+    llm: LlmConfig;
+    voice: VoiceConfig;
+    policy: PolicyConfig;
+    index: { maxDepth: number; maxEntries: number; extraRoots: string[] };
+}
+
+export function defaultConfig(): Config {
+    return {
+        name: "Nova",
+        stt: {
+            binary: join(DATA_DIR, "bin", "whisper-cli"),
+            model: join(MODELS_DIR, "ggml-base.en.bin"),
+            language: "en",
+            threads: Math.max(4, Math.min(8, Number(process.env.NPROC ?? 0) || 8)),
+        },
+        tts: {
+            binary: join(DATA_DIR, "piper", "piper"),
+            voice: join(VOICES_DIR, "en_US-lessac-medium.onnx"),
+            speaker: 0,
+            player: "auto",
+            enabled: true,
+        },
+        llm: {
+            provider: "auto",
+            baseUrl: "",
+            model: "qwen2.5-1.5b-instruct",
+            apiKeyEnv: "OPENAI_API_KEY",
+            maxTokens: 400,
+            temperature: 0.2,
+            allowFallback: true,
+        },
+        voice: {
+            recorder: "arecord",
+            silenceDb: null,
+            maxSeconds: 20,
+            waitSeconds: 8,
+            hangoverMs: 850,
+        },
+        policy: {
+            readRoots: ["~"],
+            writeAllow: [],
+            deny: [],
+        },
+        index: {
+            maxDepth: 4,
+            maxEntries: 20000,
+            extraRoots: [],
+        },
+    };
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+    return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Deep-merge stored settings over the defaults so new keys appear after upgrades. */
+function merge<T>(base: T, override: unknown): T {
+    if (!isPlainObject(override)) return base;
+    const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
+    for (const [key, value] of Object.entries(override)) {
+        const current = out[key];
+        out[key] = isPlainObject(value) && isPlainObject(current) ? merge(current, value) : value;
+    }
+    return out as T;
+}
+
+export function ensureDirs(): void {
+    for (const dir of [DATA_DIR, dirname(CONFIG_FILE), TMP_DIR, MODELS_DIR, VOICES_DIR]) {
+        if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    }
+}
+
+export function loadConfig(): Config {
+    ensureDirs();
+    if (!existsSync(CONFIG_FILE)) {
+        const cfg = defaultConfig();
+        saveConfig(cfg);
+        return cfg;
+    }
+    try {
+        const stored = JSON.parse(readFileSync(CONFIG_FILE, "utf8"));
+        return merge(defaultConfig(), stored);
+    } catch (err) {
+        console.error(`! Could not parse ${CONFIG_FILE}: ${(err as Error).message}. Using defaults.`);
+        return defaultConfig();
+    }
+}
+
+export function saveConfig(cfg: Config): void {
+    ensureDirs();
+    writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2) + "\n");
+}
+
+export const configPath = CONFIG_FILE;
+export const homeDir = HOME;

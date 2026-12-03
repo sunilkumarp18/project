@@ -1,0 +1,99 @@
+import { spawn } from "node:child_process";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DATA_DIR, LLAMA_DIR, MODELS_DIR } from "../paths.ts";
+import type { Config } from "../config.ts";
+
+const PID_FILE = join(DATA_DIR, "llama.pid");
+const LOG_FILE = join(DATA_DIR, "llama.log");
+export const SERVER_PORT = 8080;
+export const SERVER_URL = `http://127.0.0.1:${SERVER_PORT}/v1`;
+
+export function serverBinary(): string {
+    return join(LLAMA_DIR, "llama-server");
+}
+
+export function modelFile(cfg: Config): string {
+    const preferred = join(MODELS_DIR, "qwen2.5-1.5b-instruct-q4_k_m.gguf");
+    return existsSync(preferred) ? preferred : join(MODELS_DIR, "model.gguf");
+}
+
+/** A complete GGUF starts with the magic bytes "GGUF" and is not empty. */
+function modelLooksComplete(path: string): boolean {
+    try {
+        if (statSync(path).size < 1024 * 1024) return false;
+        const fd = openSync(path, "r");
+        const magic = Buffer.alloc(4);
+        readSync(fd, magic, 0, 4, 0);
+        closeSync(fd);
+        return magic.toString("utf8") === "GGUF";
+    } catch {
+        return false;
+    }
+}
+
+export async function serverUp(ms = 700): Promise<boolean> {
+    try {
+        const res = await fetch(`${SERVER_URL}/models`, { signal: AbortSignal.timeout(ms) });
+        return res.ok;
+    } catch {
+        return false;
+    }
+}
+
+export async function startServer(cfg: Config, { quiet = false } = {}): Promise<{ ok: boolean; detail: string }> {
+    if (await serverUp()) return { ok: true, detail: `already running at ${SERVER_URL}` };
+    if (!existsSync(serverBinary())) {
+        return { ok: false, detail: `llama-server missing at ${serverBinary()} — run: nec setup` };
+    }
+    if (!modelLooksComplete(modelFile(cfg))) {
+        return { ok: false, detail: `model missing or incomplete at ${modelFile(cfg)} — run: nec setup` };
+    }
+    const logFd = openSync(LOG_FILE, "a");
+    const child = spawn(serverBinary(), [
+        "-m", modelFile(cfg),
+        "--host", "127.0.0.1",
+        "--port", String(SERVER_PORT),
+        "-c", "4096",
+        "-t", String(Math.max(4, cfg.stt.threads)),
+        "-ngl", "0",
+        "--alias", cfg.llm.model,
+        "--log-disable",
+    ], { detached: true, stdio: ["ignore", logFd, logFd] });
+    child.unref();
+    closeSync(logFd);
+    writeFileSync(PID_FILE, String(child.pid ?? ""));
+
+    let exited = false;
+    child.once("exit", () => { exited = true; });
+
+    const deadline = Date.now() + 90000;
+    while (Date.now() < deadline) {
+        if (await serverUp(500)) {
+            if (!quiet) console.log(`Local model ready at ${SERVER_URL} (pid ${child.pid}).`);
+            return { ok: true, detail: `started pid ${child.pid}` };
+        }
+        if (exited) break;
+        await Bun.sleep(500);
+    }
+    try { unlinkSync(PID_FILE); } catch { /* ignore */ }
+    return {
+        ok: false,
+        detail: exited
+            ? `llama-server exited during startup; see ${LOG_FILE}`
+            : `model did not become ready within 90s; see ${LOG_FILE}`,
+    };
+}
+
+export function stopServer(): { ok: boolean; detail: string } {
+    if (!existsSync(PID_FILE)) return { ok: false, detail: "no pid file; server is not running from this project" };
+    const pid = Number(readFileSync(PID_FILE, "utf8").trim());
+    try {
+        if (pid > 0) process.kill(pid, "SIGTERM");
+        unlinkSync(PID_FILE);
+        return { ok: true, detail: `stopped pid ${pid}` };
+    } catch (err) {
+        try { unlinkSync(PID_FILE); } catch { /* ignore */ }
+        return { ok: false, detail: (err as Error).message };
+    }
+}

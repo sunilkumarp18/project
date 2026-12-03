@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Install the local runtime: whisper.cpp (speech to text), Piper (text to speech)
+# and llama.cpp + a small instruct model (the brain). Everything stays on this machine.
+set -euo pipefail
+
+RT="${VOICE_ASSISTANT_HOME:-$HOME/.local/share/voice-assistant}"
+WHISPER_MODEL="${WHISPER_MODEL:-ggml-base.en.bin}"
+WHISPER_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$WHISPER_MODEL"
+VOICE_NAME="${VOICE_NAME:-en_US-lessac-medium}"
+PIPER_URL="https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz"
+LLM_MODEL="${LLM_MODEL:-qwen2.5-1.5b-instruct-q4_k_m.gguf}"
+LLM_URL="https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/$LLM_MODEL"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+say() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+mkdir -p "$RT"/{bin,models,voices,llama,tmp}
+
+# ---- cmake (only needed to build whisper.cpp / llama.cpp) ----
+if ! have cmake; then
+  say "installing cmake for the current user"
+  python3 -m pip install --user --break-system-packages -q cmake
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+
+# ---- whisper.cpp ----
+if [ ! -x "$RT/bin/whisper-cli" ]; then
+  say "building whisper.cpp"
+  curl -fsSL -o "$WORK/whisper.tgz" https://github.com/ggerganov/whisper.cpp/archive/refs/heads/master.tar.gz
+  tar xzf "$WORK/whisper.tgz" -C "$WORK"
+  cmake -S "$WORK/whisper.cpp-master" -B "$WORK/wbuild" -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF >/dev/null
+  cmake --build "$WORK/wbuild" -j "$(nproc)" --target whisper-cli >/dev/null
+  cp "$WORK/wbuild/bin/whisper-cli" "$RT/bin/"
+  cp "$WORK/wbuild/bin"/lib*.so* "$RT/bin/" 2>/dev/null || true
+fi
+
+if [ ! -s "$RT/models/$WHISPER_MODEL" ]; then
+  say "downloading whisper model $WHISPER_MODEL (~140 MB)"
+  curl -fL --progress-bar -o "$RT/models/$WHISPER_MODEL" "$WHISPER_URL"
+fi
+
+# ---- Piper ----
+if [ ! -x "$RT/piper/piper" ]; then
+  say "installing Piper (text to speech)"
+  curl -fsSL -o "$WORK/piper.tgz" "$PIPER_URL"
+  tar xzf "$WORK/piper.tgz" -C "$WORK"
+  rm -rf "$RT/piper"
+  mv "$WORK/piper" "$RT/piper"
+fi
+
+if [ ! -s "$RT/voices/$VOICE_NAME.onnx" ]; then
+  say "downloading voice $VOICE_NAME (~60 MB)"
+  curl -fL --progress-bar -o "$RT/voices/$VOICE_NAME.onnx" \
+    "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/$VOICE_NAME.onnx"
+  curl -fsSL -o "$RT/voices/$VOICE_NAME.onnx.json" \
+    "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/$VOICE_NAME.onnx.json"
+fi
+
+# ---- llama.cpp + model ----
+if [ ! -x "$RT/llama/llama-server" ]; then
+  say "building llama.cpp (local language model server)"
+  curl -fsSL -o "$WORK/llama.tgz" https://github.com/ggml-org/llama.cpp/archive/refs/heads/master.tar.gz
+  tar xzf "$WORK/llama.tgz" -C "$WORK"
+  cmake -S "$WORK/llama.cpp-master" -B "$WORK/lbuild" -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DGGML_NATIVE=ON >/dev/null
+  cmake --build "$WORK/lbuild" -j "$(nproc)" --target llama-server llama-cli >/dev/null
+  cp "$WORK/lbuild/bin/llama-server" "$WORK/lbuild/bin/llama-cli" "$RT/llama/"
+  cp "$WORK/lbuild/bin"/*.so* "$RT/llama/" 2>/dev/null || true
+fi
+
+if [ ! -s "$RT/models/$LLM_MODEL" ]; then
+  say "downloading brain model $LLM_MODEL (~1 GB)"
+  curl -fL --progress-bar -o "$RT/models/$LLM_MODEL" "$LLM_URL"
+fi
+
+say "done"
+echo "Runtime:  $RT"
+echo "Next:     nec index && nec doctor && nec"

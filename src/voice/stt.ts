@@ -1,0 +1,50 @@
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { pcmToWav } from "./audio.ts";
+import { TMP_DIR } from "../paths.ts";
+import type { Config } from "../config.ts";
+
+export interface Transcription {
+    text: string;
+    ms: number;
+}
+
+export function sttReady(cfg: Config): { ok: boolean; reason?: string } {
+    if (!existsSync(cfg.stt.binary)) return { ok: false, reason: `whisper-cli not found at ${cfg.stt.binary} (run: nec setup)` };
+    if (!existsSync(cfg.stt.model)) return { ok: false, reason: `model not found at ${cfg.stt.model} (run: nec setup)` };
+    return { ok: true };
+}
+
+/** Transcribe raw 16 kHz mono PCM using whisper.cpp. */
+export function transcribePcm(cfg: Config, pcm: Buffer): Transcription {
+    const ready = sttReady(cfg);
+    if (!ready.ok) throw new Error(ready.reason);
+    const wavPath = `${TMP_DIR}/utt-${Date.now()}.wav`;
+    Bun.write(wavPath, pcmToWav(pcm));
+    return transcribeWav(cfg, wavPath);
+}
+
+export function transcribeWav(cfg: Config, wavPath: string): Transcription {
+    const started = Date.now();
+    const res = spawnSync(cfg.stt.binary, [
+        "-m", cfg.stt.model,
+        "-f", wavPath,
+        "-l", cfg.stt.language || "en",
+        "-t", String(cfg.stt.threads || 4),
+        "-nt",   // no timestamps
+        "-np",   // no progress/prints
+    ], { encoding: "utf8", timeout: 120000, maxBuffer: 8 * 1024 * 1024 });
+
+    if (res.error) throw new Error(`whisper-cli failed: ${res.error.message}`);
+    if (res.status !== 0 && !res.stdout) {
+        throw new Error(`whisper-cli exited ${res.status}: ${(res.stderr ?? "").split("\n").slice(-2).join(" ")}`);
+    }
+    const text = (res.stdout ?? "")
+        .split("\n")
+        .map((line) => line.replace(/^\[\d{2}:\d{2}:\d{2}\.\d{3} --> \d{2}:\d{2}:\d{2}\.\d{3}\]\s*/, "").trim())
+        .filter((line) => line && !/^\[(BLANK_AUDIO|MUSIC|SILENCE)\]$/i.test(line) && !/^\((silence|blank audio)\)$/i.test(line))
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+    return { text, ms: Date.now() - started };
+}
