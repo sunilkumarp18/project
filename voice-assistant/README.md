@@ -104,11 +104,20 @@ actually present in `~/.local/share/voice-assistant/models`:
 | --- | --- | --- |
 | Understanding free-form phrasing | `qwen2.5-3b-instruct-q4_k_m.gguf` (2.0 GB) | `qwen2.5-1.5b-instruct` (1.1 GB) |
 | Speech to text | `ggml-small.en.bin` (466 MB) | `ggml-base.en.bin` (142 MB) |
-| Speech output | Piper `en_US-lessac-medium` | — |
+| Speech output | Piper `en_US-lessac-high` (22 kHz) | `en_US-lessac-medium` |
 
 A half-downloaded model is ignored (each file has a minimum size), so the assistant keeps
 working while a download is in progress. `nec model` shows what is installed and what is in
 use; `nec brain stop` picks up a newly downloaded model on the next request.
+
+On a machine with an NVIDIA or AMD GPU, `nec setup` also installs the small (35 MB) Vulkan
+build of llama.cpp and Necro serves the model on the GPU, with an automatic fallback to the
+CPU build if it cannot start. `nec doctor` shows which one is in use. Same prompt, same
+Qwen2.5-1.5B Q4: **12.8 tokens/s on the CPU, 73.6 tokens/s on a GTX 1650** — about 5.8x.
+
+Answers are written to be spoken: "You're on Vodafone-EB6F, the signal's around 50 percent,
+it's a secure network. Your address is 192.168.0.60." rather than a metrics line, and the
+wake-word acknowledgements vary ("Yes?", "Mm-hm?", "I'm listening.", "Go ahead.").
 
 ```bash
 scripts/fetch-models.sh        # resumable: 3B brain + small.en speech model
