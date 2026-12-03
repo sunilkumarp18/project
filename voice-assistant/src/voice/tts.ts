@@ -11,13 +11,11 @@ import type { Config } from "../config.ts";
  * American voice as a last resort.
  */
 export const LEAD_VOICES: Array<{ file: string; label: string }> = [
-    { file: "en_GB-jenny_dioco-medium.onnx", label: "Jenny — British female, clear" },
-    { file: "en_GB-cori-high.onnx", label: "Cori — British female, warm" },
     { file: "en_GB-alba-medium.onnx", label: "Alba — Scottish female" },
+    { file: "en_GB-jenny_dioco-medium.onnx", label: "Jenny — British female, clearest in tests" },
+    { file: "en_GB-cori-high.onnx", label: "Cori — British female, warm" },
     { file: "en_US-lessac-high.onnx", label: "Lessac — American female" },
     { file: "en_US-lessac-medium.onnx", label: "Lessac — American female (medium)" },
-    { file: "en_GB-vctk-medium.onnx", label: "VCTK — British, many speakers" },
-    { file: "en_US-hfc_female-medium.onnx", label: "HFC — American female, very clear" },
 ];
 
 /**
@@ -38,18 +36,24 @@ function usable(path: string): boolean {
  * understands multi-codepoint phonemes. Without it, Necro falls back to the 2023
  * binary and must strip those keys, which costs clarity on British voices.
  */
-export function ttsEngine(cfg: Config): "piper1" | "piper" {
-    if (cfg.tts.engine === "piper") return "piper";
-    return existsSync(join(dirname(cfg.tts.binary), "piper1")) ? "piper1" : "piper";
+function engineChoice(cfg: Config): { engine: "piper1" | "piper"; binary: string } {
+    if (cfg.tts.engine === "piper") return { engine: "piper", binary: cfg.tts.binary };
+    const wrapper = join(dirname(cfg.tts.binary), "piper1");
+    // The wrapper is only useful with its Python package and a python3 to run it.
+    const pkg = join(dirname(cfg.tts.binary), "..", "piper-pkg", "piper_tts", "__init__.py");
+    if (existsSync(wrapper) && existsSync(pkg) && Bun.which("python3")) {
+        return { engine: "piper1", binary: wrapper };
+    }
+    return { engine: "piper", binary: cfg.tts.binary };
 }
 
-/** The executable to run: the wrapper for the new engine, else the configured binary. */
+export function ttsEngine(cfg: Config): "piper1" | "piper" {
+    return engineChoice(cfg).engine;
+}
+
+/** The executable to run: the wrapper for the new engine, else the 2023 binary. */
 export function ttsBinary(cfg: Config): string {
-    if (ttsEngine(cfg) === "piper1") {
-        const wrapper = join(dirname(cfg.tts.binary), "piper1");
-        if (existsSync(wrapper)) return wrapper;
-    }
-    return cfg.tts.binary;
+    return engineChoice(cfg).binary;
 }
 
 /**
@@ -58,7 +62,7 @@ export function ttsBinary(cfg: Config): string {
  * ships, so it gets a copy without those keys. The current engine reads the original
  * and pronounces the diphthongs properly, which is why it is the default.
  */
-export function voiceConfig(voice: string, engine: "piper1" | "piper" = "piper"): string {
+export function voiceConfig(voice: string, engine: "piper1" | "piper" = "piper1"): string {
     if (engine === "piper1") return `${voice}.json`;
     const source = `${voice}.json`;
     try {
@@ -83,10 +87,17 @@ export function voiceConfig(voice: string, engine: "piper1" | "piper" = "piper")
 
 export function ttsVoice(cfg: Config): string {
     // NEC_VOICE overrides for one run: "nec say 'hi'" with another voice, no config edit.
+    // Accepts a path, a file name, or a friendly stem such as "jenny" or "hfc_female".
     const override = process.env.NEC_VOICE;
     if (override) {
         const p = override.includes("/") ? override : join(VOICES_DIR, override.endsWith(".onnx") ? override : `${override}.onnx`);
         if (usable(p)) return p;
+        try {
+            const hit = readdirSync(VOICES_DIR)
+                .filter((f) => f.endsWith(".onnx"))
+                .find((f) => f.toLowerCase().includes(override.toLowerCase()));
+            if (hit && usable(join(VOICES_DIR, hit))) return join(VOICES_DIR, hit);
+        } catch { /* fall through to the configured voice */ }
     }
     if (usable(cfg.tts.voice)) return cfg.tts.voice;
     for (const voice of LEAD_VOICES) {
@@ -189,11 +200,11 @@ export function speakable(text: string): string {
  * Slightly slower and with a beat between sentences: closer to a person taking their
  * time than to a synthesiser reading a line.
  */
-function voiceArgs(cfg: Config): string[] {
+function voiceArgs(cfg: Config, engine = ttsEngine(cfg)): string[] {
     const voice = ttsVoice(cfg);
     const args = [
         "--model", voice,
-        "--config", voiceConfig(voice, ttsEngine(cfg)),
+        "--config", voiceConfig(voice, engine),
         // A touch slower than natural reads clearly on laptop speakers.
         "--length_scale", String(cfg.tts.lengthScale ?? 1.05),
         "--sentence_silence", String(cfg.tts.sentenceSilence ?? 0.4),
@@ -264,18 +275,19 @@ async function speakStream(cfg: Config, text: string): Promise<boolean> {
 }
 
 /** Render text to a wav file with Piper. Returns the wav path. */
-export function synthesize(cfg: Config, text: string): string {
+export function synthesize(cfg: Config, text: string, engine = ttsEngine(cfg)): string {
     const ready = ttsReady(cfg);
     if (!ready.ok) throw new Error(ready.reason);
     const clean = speakable(text);
     if (!clean) throw new Error("nothing to say");
     const out = join(TMP_DIR, `say-${Date.now()}.wav`);
-    const args = [...voiceArgs(cfg), "--output_file", out];
-    const res = spawnSync(ttsBinary(cfg), args, {
+    const binary = engine === "piper1" ? ttsBinary(cfg) : cfg.tts.binary;
+    const args = [...voiceArgs(cfg, engine), "--output_file", out];
+    const res = spawnSync(binary, args, {
         input: clean,
         encoding: "utf8",
         timeout: 120000,
-        cwd: join(ttsBinary(cfg), ".."),
+        cwd: join(binary, ".."),
     });
     if (!existsSync(out)) {
         throw new Error(`piper failed: ${(res.stderr ?? res.error?.message ?? "no output").toString().split("\n").slice(-2).join(" ")}`);
@@ -297,6 +309,16 @@ export async function speak(cfg: Config, text: string): Promise<void> {
         const wav = synthesize(cfg, clean);
         await playWav(wav, cfg);
     } catch (err) {
+        // The wrapper can exist and still fail (python removed, package damaged). The
+        // 2023 binary is beside it, so try that with the stripped config before going
+        // silent and printing the answer.
+        if (ttsEngine(cfg) === "piper1") {
+            try {
+                const wav = synthesize(cfg, clean, "piper");
+                await playWav(wav, cfg);
+                return;
+            } catch { /* fall through to text */ }
+        }
         console.error(`! voice output unavailable: ${(err as Error).message}`);
         console.log(`${cfg.name}: ${clean}`);
     }

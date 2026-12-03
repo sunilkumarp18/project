@@ -148,11 +148,13 @@ nec model                      # what is installed vs in use
 nec voice                      # installed voices; `nec voice cori` / `alba` switches
 ```
 
-The lead voice is Jenny (`en_GB-jenny_dioco-medium`): a clear British female at 22 kHz,
-spoken a touch slower than natural with a small beat between sentences. `nec voice cori`
-switches to the warmer Cori, `nec voice alba` to the Scottish voice, `nec voice vctk` to a
-multi-speaker British model, and `NEC_VOICE=hfc_female nec say "hello"` speaks one line in
-another voice without changing the settings.
+The lead voice is Alba (`en_GB-alba-medium`): a Scottish female at 22 kHz, spoken a touch
+slower than natural with a small beat between sentences. `nec voice jenny` switches to the
+English Jenny (the clearest of the installed voices in a speech-recognition test), `cori`
+to the warmer Cori, and `lessac` to the American voice. Every switch speaks a sample line
+straight away, so you can hear the voice before settling on it;
+`NEC_VOICE=jenny nec say "hello"` speaks one line in another voice without changing the
+settings.
 
 Names are what voices mangle most, so only the spoken copy is rewritten: `nec-chain-test.md`
 is said as "neck chain test dot markdown", `voice_assistant` as "voice assistant", and
@@ -163,13 +165,15 @@ The voice is steadier by default now: `tts.lengthScale` 1.05, `tts.sentenceSilen
 `tts.noiseScale` 0.35 and `tts.noiseW` 0.8. Lower noise is less expressive but easier to
 follow, which is what matters for commands and names.
 
-Jenny, Alba and VCTK ship a phoneme map with multi-codepoint symbols (`aɪ`, `aʊ`), which
+Jenny and Alba ship a phoneme map with multi-codepoint symbols (`aɪ`, `aʊ`), which
 the 2023 Piper binary cannot read: it strips those keys, and the vowels lose their shape.
-`nec setup` therefore also installs the current Piper (a small local Python package, used
-through the `piper1` wrapper), which reads the map as written. On a speech-recognition
-round trip of ten sentences, Jenny on the current engine made 8% word errors against 14%
-for the best 2023-engine voice. If python3/pip are unavailable, Necro falls back to the
-2023 binary and the stripped config automatically (`tts.engine: "piper"` forces it).
+`nec setup` therefore also installs the current Piper (a local Python package of about
+200 MB, used through the `piper1` wrapper), which reads the map as written. On a
+speech-recognition round trip of ten sentences, Jenny on the current engine made about 9%
+word errors against 13–14% for the other installed voices on the 2023 engine. If
+python3/pip are unavailable, Necro falls back to the 2023 binary and the stripped config
+automatically (`tts.engine: "piper"` forces it); if the wrapper itself fails at runtime,
+the 2023 binary is tried before anything is left unspoken.
 
 Only clear requests need the language model at all: opening apps and files, machine facts
 (wifi, battery, clock, disk, brightness, volume), timers, volume and file work are handled
@@ -255,7 +259,7 @@ nec policy                                 # show the current rules
   "wake": { "enabled": true, "words": ["hey necro", "necro", "jarvis"], "conversationMs": 8000, "ack": true },
   "logs": { "conversationMaxBytes": 262144, "changesMaxBytes": 524288 },
   "stt": { "model": ".../ggml-base.en.bin", "language": "en", "threads": 8 },
-  "tts": { "voice": ".../en_GB-jenny_dioco-medium.onnx", "engine": "piper1", "player": "auto",
+  "tts": { "voice": ".../en_GB-alba-medium.onnx", "engine": "piper1", "player": "auto",
            "enabled": true, "lengthScale": 1.05, "sentenceSilence": 0.4,
            "noiseScale": 0.35, "noiseW": 0.8 },
   "llm": { "provider": "auto", "baseUrl": "", "model": "qwen2.5-1.5b-instruct" },

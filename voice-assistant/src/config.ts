@@ -10,6 +10,7 @@ export interface SttConfig {
 }
 
 export interface TtsConfig {
+    /** The 2023 Piper binary. The current engine is the piper1 wrapper beside it. */
     binary: string;
     voice: string;
     /**
@@ -107,9 +108,9 @@ export function defaultConfig(): Config {
         },
         tts: {
             binary: join(DATA_DIR, "piper", "piper"),
-            // A clear British female voice: Necro's lead. `nec voice <name>` switches it
-            // (cori is the warmer one, alba the Scottish one).
-            voice: join(VOICES_DIR, "en_GB-jenny_dioco-medium.onnx"),
+            // A Scottish female voice: Necro's lead, and a change from the English Jenny.
+            // `nec voice jenny` (the clearest in tests), `cori` or `lessac` switch it.
+            voice: join(VOICES_DIR, "en_GB-alba-medium.onnx"),
             // The current engine, so aɪ/aʊ/ɔɪ/eɪ/oʊ are spoken as diphthongs instead
             // of being split into two vowels by the 2023 binary.
             engine: "piper1",

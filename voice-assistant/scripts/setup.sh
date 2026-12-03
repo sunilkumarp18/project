@@ -58,16 +58,25 @@ fi
 # The 2023 binary cannot read the multi-codepoint phonemes (aɪ, aʊ, ɔɪ, eɪ, oʊ) that
 # British voices ship, so it strips them and the vowels lose their shape. The current
 # Piper is a small Python package; install it beside the binary and wrap it as piper1.
-if [ ! -f "$RT/piper-pkg/piper_tts/__init__.py" ]; then
-  if have python3 && python3 -m pip --version >/dev/null 2>&1; then
-    say "installing the current Piper engine (full pronunciation)"
-    python3 -m pip install --quiet --target "$RT/piper-pkg" piper-tts || \
-      say "piper-tts could not be installed; the 2023 engine will be used"
-  else
-    say "python3 + pip not found; using the 2023 Piper engine"
-  fi
+PIPER_ENGINE_OK=0
+if [ -f "$RT/piper-pkg/piper_tts/__init__.py" ] && \
+   PYTHONPATH="$RT/piper-pkg" python3 -m piper_tts --version >/dev/null 2>&1; then
+  PIPER_ENGINE_OK=1
 fi
-if [ -f "$RT/piper-pkg/piper_tts/__init__.py" ] && [ ! -x "$RT/piper/piper1" ]; then
+if [ "$PIPER_ENGINE_OK" = 0 ] && have python3 && python3 -m pip --version >/dev/null 2>&1; then
+  say "installing the current Piper engine (full pronunciation)"
+  rm -rf "$RT/piper-pkg"
+  # Pinned: a future release must not change the command line under us.
+  if python3 -m pip install --quiet --target "$RT/piper-pkg" "piper-tts==1.9.0"; then
+    if PYTHONPATH="$RT/piper-pkg" python3 -m piper_tts --version >/dev/null 2>&1; then
+      PIPER_ENGINE_OK=1
+    fi
+  fi
+  [ "$PIPER_ENGINE_OK" = 1 ] || say "piper-tts could not be installed; the 2023 engine will be used"
+elif [ "$PIPER_ENGINE_OK" = 0 ]; then
+  say "python3 + pip not found; using the 2023 Piper engine"
+fi
+if [ "$PIPER_ENGINE_OK" = 1 ] && [ ! -x "$RT/piper/piper1" ]; then
   cat > "$RT/piper/piper1" <<WRAP
 #!/bin/sh
 HERE=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)

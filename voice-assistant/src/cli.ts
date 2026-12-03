@@ -35,7 +35,7 @@ function usage(): void {
   nec ask "question"     one request, no microphone  [--speak]
   nec chat               text conversation loop
   nec say "text"         speak out loud
-  nec voice [name]       list the installed voices, or switch to one (jenny, cori, alba, lessac)
+  nec voice [name]       list the voices, or switch and hear a sample (alba, jenny, cori, lessac)
   nec memory [learn|note "text"]   what Necro has learned on its own; learn runs a full look-around now
   nec daemon start|stop|status|enable|disable   background service
   nec test-mic           record a few seconds and show what was heard (microphone check)
@@ -229,7 +229,7 @@ function policyCommand(cfg: Config, args: string[]): void {
     }
 }
 
-function voiceCommand(cfg: Config, args: string[]): void {
+async function voiceCommand(cfg: Config, args: string[]): Promise<void> {
     const voices = installedVoices(cfg);
     const want = args.join(" ").trim().toLowerCase();
     if (!want) {
@@ -256,8 +256,14 @@ function voiceCommand(cfg: Config, args: string[]): void {
         process.exit(1);
     }
     cfg.tts.voice = hit.path;
+    // A multi-speaker model starts on its first speaker.
+    cfg.tts.speaker = 0;
     saveConfig(cfg);
     console.log(`voice: ${hit.label}  (${hit.file})`);
+    // Hear it immediately, and on a sentence with a name and punctuation rather than
+    // a flat "hello". This is the only honest way to judge a voice.
+    const name = hit.label.split(" — ")[0];
+    await speak(cfg, `Hello Sunil. This is Necro. I'm speaking with the ${name} voice now. Is this clearer?`);
 }
 
 function memoryCommand(cfg: Config, args: string[]): void {
@@ -378,7 +384,7 @@ async function main(): Promise<void> {
             return;
         }
         case "voice":
-            voiceCommand(cfg, args);
+            await voiceCommand(cfg, args);
             return;
         case "memory":
             memoryCommand(cfg, args);
