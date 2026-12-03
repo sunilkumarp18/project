@@ -45,7 +45,14 @@ def api(url: str, token: str, method: str = "GET", payload: dict | None = None):
 
 def read_token(path: str | None) -> str:
     if path:
-        token = pathlib.Path(path).expanduser().read_text().strip()
+        token_file = pathlib.Path(path).expanduser()
+        if not token_file.is_file():
+            sys.exit(
+                f"token file not found: {token_file}\n"
+                "Create it with:\n"
+                "  printf '%s' 'ghp_xxxxxxxx' > ~/.github-token && chmod 600 ~/.github-token"
+            )
+        token = token_file.read_text().strip()
     else:
         import os
 
