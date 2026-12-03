@@ -240,6 +240,13 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
                 }
             }
 
+            // A wake word followed by silence used to reach the brain as an empty
+            // command and get a spoken "Alright. I'll be here." for nothing.
+            if (!command.trim()) {
+                opts.onStatus?.("listening");
+                continue;
+            }
+
             if (opts.verbose) console.log(`\n  you  › ${command}`);
 
             const parsed = parseCommand(command);

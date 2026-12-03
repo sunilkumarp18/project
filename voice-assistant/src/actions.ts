@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR, collapseHome } from "./paths.ts";
 import { audit } from "./policy.ts";
@@ -47,6 +47,46 @@ export function openApp(rawName: string): { ok: boolean; text: string } {
         text: near.length
             ? `I could not open "${name}". Did you mean ${near.join(" or ")}?`
             : `I could not find an application called "${rawName}".`,
+    };
+}
+
+/** Process names an app can appear under, for closing it again. */
+function processNames(app: { exec: string; id: string; name: string }): string[] {
+    const base = app.exec.split("/").pop() ?? "";
+    const names = new Set<string>([
+        base,
+        app.id.split("_")[0],
+        app.name.toLowerCase().replace(/\s+/g, "-"),
+    ]);
+    if (/chrome/i.test(base)) for (const n of ["chrome", "google-chrome", "google-chrome-stable"]) names.add(n);
+    if (/brave/i.test(base)) names.add("brave");
+    if (/firefox/i.test(base)) names.add("firefox");
+    for (const n of [...names]) if (n.endsWith("-stable")) names.add(n.replace(/-stable$/, ""));
+    return [...names].filter((n) => n.length > 1);
+}
+
+/** Close an application by the name a person would say. Exact process names only. */
+export function closeApp(rawName: string): { ok: boolean; text: string } {
+    const name = rawName.trim().replace(/\s+/g, " ");
+    if (!name) return { ok: false, text: "Refused: no application name given" };
+    if (!Bun.which("pkill") || !Bun.which("pgrep")) return { ok: false, text: "Closing apps needs pkill and pgrep." };
+    const app = findApp(name);
+    const candidates = app ? processNames(app) : [name.toLowerCase().replace(/\s+/g, "-")];
+    for (const candidate of candidates) {
+        const running = spawnSync("pgrep", ["-x", candidate], { encoding: "utf8" });
+        if (running.status !== 0) continue;
+        const killed = spawnSync("pkill", ["-TERM", "-x", candidate], { encoding: "utf8" });
+        if (killed.status === 0) {
+            audit({ tool: "close_app", ok: true, detail: `${app?.name ?? candidate} (${candidate})` });
+            return { ok: true, text: `Closed ${app?.name ?? candidate}.` };
+        }
+    }
+    audit({ tool: "close_app", ok: false, detail: `not running: ${name}` });
+    return {
+        ok: false,
+        text: app
+            ? `${app.name} doesn't seem to be running.`
+            : `I couldn't find an app called "${name}" that is running.`,
     };
 }
 
@@ -104,6 +144,76 @@ function readFileSafe(path: string): string | null {
     } catch {
         return null;
     }
+}
+
+/** Screen brightness, through the first mechanism this machine actually allows. */
+export function setBrightness(percent: number): { ok: boolean; text: string } {
+    const target = Math.max(1, Math.min(100, Math.round(percent)));
+    if (Bun.which("brightnessctl")) {
+        const res = run("brightnessctl", ["set", `${target}%`]);
+        if (res.ok) {
+            audit({ tool: "set_brightness", ok: true, detail: `${target}% via brightnessctl` });
+            return { ok: true, text: `Brightness set to ${target} percent.` };
+        }
+    }
+    // GNOME exposes a writable Screen.Brightness property when the hardware allows it.
+    if (Bun.which("gdbus")) {
+        const res = run("gdbus", [
+            "call", "--session", "--dest", "org.gnome.SettingsDaemon.Power",
+            "--object-path", "/org/gnome/SettingsDaemon/Power", "--method",
+            "org.freedesktop.DBus.Properties.Set", "org.gnome.SettingsDaemon.Power.Screen",
+            "Brightness", `<uint32 ${target}>`,
+        ]);
+        if (res.ok) {
+            audit({ tool: "set_brightness", ok: true, detail: `${target}% via gnome power` });
+            return { ok: true, text: `Brightness set to ${target} percent.` };
+        }
+    }
+    // Last resort: the kernel backlight, writable only with a udev rule.
+    try {
+        const dirs = readdirSync("/sys/class/backlight");
+        for (const dev of dirs) {
+            const max = Number(readFileSync(`/sys/class/backlight/${dev}/max_brightness`, "utf8").trim());
+            if (!Number.isFinite(max) || max <= 0) continue;
+            writeFileSync(`/sys/class/backlight/${dev}/brightness`, String(Math.round((max * target) / 100)));
+            audit({ tool: "set_brightness", ok: true, detail: `${target}% via ${dev}` });
+            return { ok: true, text: `Brightness set to ${target} percent.` };
+        }
+    } catch { /* the backlight is not writable by this user */ }
+    audit({ tool: "set_brightness", ok: false, detail: `${target}%: no writable backlight` });
+    return {
+        ok: false,
+        text: "I can't change the screen brightness on this laptop: the backlight isn't writable by my user.",
+    };
+}
+
+/** Wi-Fi radio on or off, through NetworkManager. */
+export function setWifi(enabled: boolean): { ok: boolean; text: string } {
+    if (!Bun.which("nmcli")) return { ok: false, text: "Wi-Fi control needs nmcli (NetworkManager)." };
+    const res = run("nmcli", ["radio", "wifi", enabled ? "on" : "off"]);
+    audit({ tool: "set_wifi", ok: res.ok, detail: `wifi ${enabled ? "on" : "off"}: ${res.out.slice(0, 120)}` });
+    if (!res.ok) return { ok: false, text: `I couldn't turn Wi-Fi ${enabled ? "on" : "off"}: ${res.out.split("\n")[0] || "the system refused"}.` };
+    return { ok: true, text: enabled ? "Wi-Fi is on." : "Wi-Fi is off." };
+}
+
+/** Bluetooth radio on or off. */
+export function setBluetooth(enabled: boolean): { ok: boolean; text: string } {
+    if (Bun.which("bluetoothctl")) {
+        const res = run("bluetoothctl", ["power", enabled ? "on" : "off"]);
+        if (res.ok) {
+            audit({ tool: "set_bluetooth", ok: true, detail: `bluetooth ${enabled ? "on" : "off"}` });
+            return { ok: true, text: enabled ? "Bluetooth is on." : "Bluetooth is off." };
+        }
+    }
+    if (Bun.which("rfkill")) {
+        const res = run("rfkill", [enabled ? "unblock" : "block", "bluetooth"]);
+        if (res.ok) {
+            audit({ tool: "set_bluetooth", ok: true, detail: `bluetooth ${enabled ? "on" : "off"} via rfkill` });
+            return { ok: true, text: enabled ? "Bluetooth is on." : "Bluetooth is off." };
+        }
+    }
+    audit({ tool: "set_bluetooth", ok: false, detail: `could not switch ${enabled ? "on" : "off"}` });
+    return { ok: false, text: `I couldn't turn Bluetooth ${enabled ? "on" : "off"} on this machine.` };
 }
 
 /** Battery, wifi, time, disk, memory, cpu, brightness, volume - all read locally. */

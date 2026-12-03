@@ -268,6 +268,12 @@ export function humanWifi(): string {
     return tail.length ? `${headText} ${tail.join(", ")}.` : headText;
 }
 
+/** Just the network name, for "what's the wifi name?" — no address dump. */
+export function humanWifiName(): string {
+    const w = wifiInfo();
+    return w.ssid ? `You're on ${w.ssid}.` : "You're not on a Wi-Fi network.";
+}
+
 export function humanDisk(): string | null {
     const d = diskInfo();
     if (!d) return null;

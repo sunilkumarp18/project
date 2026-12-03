@@ -19,7 +19,7 @@ import { MicStream, recordUtterance, detectPlayer, micAvailable } from "./voice/
 import { transcribePcm, sttReady, whisperModel } from "./voice/stt.ts";
 import { speak, ttsReady, ttsProbe, ttsVoice, installedVoices } from "./voice/tts.ts";
 import { runVoiceLoop, extractWake } from "./voice/listener.ts";
-import { learnDaily, learnIfDue, memoryReport, rememberFact } from "./memory.ts";
+import { learnDaily, learnIfDue, memoryReport, rememberFact, writeLearningReport } from "./memory.ts";
 import {
     daemonStatus, startDaemon, stopDaemon, enableService, disableService, serviceInstalled, DAEMON_LOG,
 } from "./daemon.ts";
@@ -36,7 +36,7 @@ function usage(): void {
   nec chat               text conversation loop
   nec say "text"         speak out loud
   nec voice [name] [--quiet]   list the voices, or switch and hear a sample (alba, jenny, cori)
-  nec memory [learn|note "text"]   what Necro has learned on its own; learn runs a full look-around now
+  nec memory [show|learn|note|report]   what Necro learned; report writes a Markdown log
   nec daemon start|stop|status|enable|disable   background service
   nec test-mic           record a few seconds and show what was heard (microphone check)
   nec logs               paths of the conversation and change logs
@@ -303,6 +303,14 @@ function memoryCommand(cfg: Config, args: string[]): void {
         }
         rememberFact(text);
         console.log(`remembered: ${text}`);
+        return;
+    }
+    if (sub === "report") {
+        const at = args.indexOf("--days");
+        const days = at >= 0 ? Number(args[at + 1]) || 7 : 7;
+        const report = writeLearningReport(days);
+        console.log(report.summary);
+        console.log(`report ${report.path}`);
         return;
     }
     console.log(memoryReport());

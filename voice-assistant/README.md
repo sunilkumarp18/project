@@ -23,12 +23,15 @@ Say a wake word, then your request in one breath:
 | You say | What happens |
 | --- | --- |
 | "hey necro, how is my laptop doing" | battery, wifi, time, memory, disk, load, temperature, brightness, volume |
-| "necro, which wifi am I connected to" | SSID, signal, IP address and gateway |
+| "necro, which wifi am I connected to" / "what's the wifi name" | the network name; the full status adds signal, IP and gateway |
 | "necro, what time is it" | clock, date and timezone |
 | "necro, how much disk space is left" | free space on the home partition |
 | "necro, what's my brightness" | screen brightness percentage |
 | "necro, what apps are installed" | every installed application, read from the desktop entries |
 | "necro, open spotify" / "open chrome" / "open my downloads folder" | launches any installed app, or opens a file or folder |
+| "necro, close brave" | closes a running app |
+| "necro, turn off the wifi" / "turn off bluetooth" | switches the radio off or on |
+| "necro, brightness 50" | sets screen brightness when the backlight is writable; otherwise says it cannot |
 | "necro, open youtube.com" | opens the page in the browser |
 | "necro, create a folder called invoices" | makes a folder (only inside an authorised write path) |
 | "necro, delete the invoices folder" / "rm -rf invoices" | deletes a file, or a folder and everything in it (same write allowlist) |
@@ -127,7 +130,7 @@ actually present in `~/.local/share/voice-assistant/models`:
 | --- | --- | --- |
 | Understanding free-form phrasing | `qwen2.5-3b-instruct-q4_k_m.gguf` (2.0 GB) | `qwen2.5-1.5b-instruct` (1.1 GB) |
 | Speech to text | `ggml-small.en.bin` (466 MB) | `ggml-base.en.bin` (142 MB) |
-| Speech output | Piper `en_GB-jenny_dioco-medium` (British female, clear, 22 kHz) | `en_GB-cori-high`, `en_US-lessac-high` |
+| Speech output | Piper `en_GB-alba-medium` (Scottish female lead, 22 kHz) | `en_GB-jenny_dioco-medium`, `en_GB-cori-high`, `en_US-lessac-high` |
 
 A half-downloaded model is ignored (each file has a minimum size), so the assistant keeps
 working while a download is in progress. `nec model` shows what is installed and what is in
@@ -200,12 +203,16 @@ Nothing leaves the laptop.
 
 ```bash
 nec memory                 # what it made, what it noticed, facts and recent activity
+nec memory report          # a Markdown report of what it learned, kept on disk
+nec memory report --days 30  # the same, for a longer window
 nec memory learn           # run a full look-around now
 nec memory note "the user keeps invoices in ~/workspace/reports"
 ```
 
 `nec memory note` is only for correcting it by hand; the everyday learning happens
-automatically.
+automatically. Each new place, fact and daily note is also appended to
+`~/.local/share/voice-assistant/learning.log`, and `nec memory report` writes a readable
+Markdown copy to `~/.local/share/voice-assistant/reports/learning-<date>.md`.
 
 ## Install
 
@@ -247,7 +254,7 @@ nec policy allow-read ~/Documents          # extra read root
 nec policy                                 # show the current rules
 ```
 
-* System actions (apps, volume, timers, lock) are allowed by design and written to
+* System actions (apps, volume, radios, timers, lock) are allowed by design and written to
   `~/.local/share/voice-assistant/audit.jsonl` together with every file access. Writes keep
   the previous version as `<file>.bak`.
 

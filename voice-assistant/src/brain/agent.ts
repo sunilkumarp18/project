@@ -19,7 +19,8 @@ export interface Turn {
 
 /** Tools whose result is the final answer. */
 const ACTION_TOOLS = new Set([
-    "open_app", "open_path", "open_url", "create_directory", "set_volume", "set_mute", "set_timer",
+    "open_app", "close_app", "open_path", "open_url", "create_directory", "set_volume", "set_mute",
+    "set_brightness", "set_wifi", "set_bluetooth", "set_timer",
     "list_timers", "lock_screen", "notify", "write_file", "create_files", "remove_path", "system_status", "list_apps",
 ]);
 

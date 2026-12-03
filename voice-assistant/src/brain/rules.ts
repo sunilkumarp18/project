@@ -1,7 +1,8 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { HOME, collapseHome, expandHome } from "../paths.ts";
-import { humanTime } from "../systeminfo.ts";
+import { humanBrightness, humanTime, humanVolume, humanWifiName } from "../systeminfo.ts";
+import { findApp } from "../apps.ts";
 import type { ToolResult } from "../tools.ts";
 
 export type Parsed =
@@ -14,6 +15,15 @@ export type Parsed =
  * one, the way whoever said it means it.
  */
 let lastFile: string | null = null;
+
+/** Which level "reduce it to 50%" means: whatever was last asked about. */
+let lastSetting: "brightness" | "volume" | null = null;
+let lastSettingAt = 0;
+
+function noteSetting(kind: "brightness" | "volume"): void {
+    lastSetting = kind;
+    lastSettingAt = Date.now();
+}
 
 /**
  * The folder Necro last made or listed. "create a file in it" means this one, which
@@ -51,7 +61,7 @@ const PRONOUN = /^(?:it|that|that one|there|in there|that folder|the folder|that
 const FILLERS = [
     /^(hey|ok|okay|hi|hello)\s+(necro|neckro|nekro|inacro|necroh|assistant|computer)\b[,]?\s*/i,
     // "now create some files in it", "then open it": the next link in a chain.
-    /^(?:and|then|now|next|also|so|alright)[,]?\s+/i,
+    /^(?:and|then|now|next|also|so|alright|ok|okay)[,]?\s+/i,
     /^(can|could|would)\s+you\s+(please\s+)?/i,
     /^please\s+/i,
     /\s+please$/i,
@@ -170,6 +180,15 @@ function resolveDirPath(p: string): string | null {
     return cur;
 }
 
+const SITE_ALIASES: Record<string, string> = {
+    "prime video": "primevideo.com",
+    "openprimevideo.com": "primevideo.com",
+    "amazon prime": "primevideo.com",
+    "primevideo": "primevideo.com",
+    "youtube": "youtube.com",
+    "netflix": "netflix.com",
+};
+
 const WEB_TLDS = "com|org|net|io|dev|ai|co|in|me|app|edu|gov|uk|de|fr|xyz|sh|so|tv|info|site";
 
 /** "youtube.com" is a web address; "notes.md" is a file. */
@@ -264,6 +283,18 @@ export function parseCommand(input: string): Parsed | null {
     const text = clean(input);
     if (!text) return null;
     const t = text.replace(/[.!?]+$/, "");
+    // "it" in "set it to 60" only means the level just discussed. Any unrelated
+    // command clears that context, so a stale brightness cannot answer a later turn.
+    const settingRelated =
+        /\b(?:brightness|screen bright|volume|sound level)\b/i.test(t) ||
+        /^(?:no[, ]+)?(?:it'?s|it is|its)\s+(?:at|on)\s+\d{1,3}\s*(?:percent|%)?$/i.test(t) ||
+        /^(?:set|change|make|turn|reduce|lower|dim|increase|raise)\s+(?:it|that)\b/i.test(t) ||
+        /^(?:turn\s+)?volume\s+(?:up|down)\b/i.test(t) ||
+        /^(?:mute|unmute|sound on|sound off)$/i.test(t);
+    if (!settingRelated) {
+        lastSetting = null;
+        lastSettingAt = 0;
+    }
     let m: RegExpMatchArray | null = null;
 
     if (/^(exit|quit|stop|goodbye|bye|that's all|nothing else|shut down|go to sleep)\b/i.test(t)) {
@@ -288,17 +319,63 @@ export function parseCommand(input: string): Parsed | null {
 
     // ---- system actions ----
     m = t.match(/^(?:set\s+)?(?:the\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?$/i);
-    if (m) return { kind: "tool", tool: "set_volume", args: { percent: Number(m[1]) } };
+    if (m) {
+        noteSetting("volume");
+        return { kind: "tool", tool: "set_volume", args: { percent: Number(m[1]) } };
+    }
     m = t.match(/^(?:turn\s+)?volume\s+(up|down)(?:\s+(?:by\s+)?(\d+))?$/i);
     if (m) {
+        noteSetting("volume");
         const step = m[2] ? Number(m[2]) : 10;
         return { kind: "tool", tool: "set_volume", args: { delta: m[1].toLowerCase() === "up" ? step : -step } };
     }
     if (/^(?:what'?s|what is|check)\s+(?:the\s+)?volume|^how loud is it$/i.test(t)) {
+        noteSetting("volume");
         return { kind: "tool", tool: "set_volume", args: {} };
     }
     if (/^(?:mute|silence|be quiet|sound off)$/i.test(t)) return { kind: "tool", tool: "set_mute", args: { muted: true } };
     if (/^(?:unmute|sound on)$/i.test(t)) return { kind: "tool", tool: "set_mute", args: { muted: false } };
+
+    // Brightness, Wi-Fi and Bluetooth are actions, not status questions.
+    m = t.match(/^(?:set\s+|change\s+|make\s+|dim\s+|lower\s+|reduce\s+|turn\s+)?(?:the\s+)?(?:screen\s+)?brightness\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?$/i)
+        ?? t.match(/^(?:dim|lower|reduce)\s+(?:the\s+)?screen\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?$/i);
+    if (m) {
+        noteSetting("brightness");
+        return { kind: "tool", tool: "set_brightness", args: { percent: Number(m[1]) } };
+    }
+    // "reduce it to 50%" after brightness/volume: the pronoun points at that setting.
+    m = t.match(/^(?:set|change|make|turn|reduce|lower|dim|increase|raise)\s+(?:it|that)\s+(?:to\s+|by\s+)?(\d{1,3})\s*(?:percent|%)?$/i);
+    if (m && lastSetting && Date.now() - lastSettingAt < 120_000) {
+        noteSetting(lastSetting);
+        return lastSetting === "brightness"
+            ? { kind: "tool", tool: "set_brightness", args: { percent: Number(m[1]) } }
+            : { kind: "tool", tool: "set_volume", args: { percent: Number(m[1]) } };
+    }
+    // "No, it's at 100%" is a correction about the setting just discussed.
+    if (lastSetting && Date.now() - lastSettingAt < 120_000) {
+        m = t.match(/^(?:no[, ]+)?(?:it'?s|it is|its)\s+(?:at|on)\s+(\d{1,3})\s*(?:percent|%)?$/i);
+        if (m) {
+            const reading = lastSetting === "brightness" ? humanBrightness() : humanVolume();
+            if (reading) return { kind: "answer", answer: reading };
+        }
+    }
+    m = t.match(/^(?:turn|switch|shut)\s+(on|off)\s+(?:the\s+)?(?:wifi|wi-fi|wireless)(?:\s+(?:connection|network|radio))?$/i)
+        ?? t.match(/^(enable|disable)\s+(?:the\s+)?(?:wifi|wi-fi|wireless)(?:\s+(?:connection|network|radio))?$/i);
+    if (m) return { kind: "tool", tool: "set_wifi", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
+    m = t.match(/^(?:turn|switch|shut)\s+(on|off)\s+(?:the\s+)?bluetooth$/i)
+        ?? t.match(/^(enable|disable)\s+(?:the\s+)?bluetooth$/i);
+    if (m) return { kind: "tool", tool: "set_bluetooth", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
+
+    // Just the network name, not the whole connection report.
+    if (/\b(?:wifi|wi-fi|wireless)\b/i.test(t) && /\b(?:name|ssid)\b/i.test(t)) {
+        return { kind: "answer", answer: humanWifiName() };
+    }
+    if (/^(?:which|what)\s+(?:wifi|network)\b/i.test(t)) {
+        return { kind: "answer", answer: humanWifiName() };
+    }
+
+    // A bare web address is a URL, not an app name: "openprimevideo.com".
+    if (isWebAddress(t)) return { kind: "tool", tool: "open_url", args: { url: SITE_ALIASES[t.toLowerCase()] ?? t } };
 
     // "where's my gpu", "do I have a graphics card": a machine fact, not a file search.
     if (/\b(?:gpu|graphics card|video card|nvidia)\b/i.test(t) && !/\b(?:file|folder|driver|project)\b/i.test(t)) {
@@ -331,17 +408,39 @@ export function parseCommand(input: string): Parsed | null {
     }
 
     // open / launch: files, web addresses or applications
+    // Close what is running; never route this to open_app.
+    m = t.match(/^(?:close|quit|shut)\s+(?:the\s+|my\s+|all\s+)?(.+)$/i);
+    if (m) {
+        const target = unquote(m[1])
+            .replace(/\s+(?:web\s+)?(?:browser|app|application|program|window)s?$/i, "")
+            .trim();
+        if (target) return { kind: "tool", tool: "close_app", args: { name: target } };
+    }
+
     m = t.match(/^(?:open|launch|start|run)\s+(?:the\s+)?(.+)$/i);
     if (m) {
-        const target = unquote(m[1]).replace(/^(?:my|the|our|a|an)\s+/i, "").trim();
+        let target = unquote(m[1])
+            .replace(/^(?:my|the|our|a|an)\s+/i, "")
+            .replace(/\s+(?:on|now|please)$/i, "")
+            .trim();
+        // "B-R-A-V-E" is how people recover from a misheard name.
+        const spelled = target.match(/\b(?:spelled|spelt)\s+(?:as\s+)?([a-z](?:[\s,.-]*[a-z]){2,})/i);
+        if (spelled) target = spelled[1].replace(/[^a-z]/gi, "");
+        else target = target.replace(/\s+(?:web\s+)?browser$/i, "").trim();
         if (isWebAddress(target)) return { kind: "tool", tool: "open_url", args: { url: target } };
+        const site = SITE_ALIASES[target.toLowerCase()];
+        if (site) return { kind: "tool", tool: "open_url", args: { url: site } };
+        // An installed app beats a folder with the same name: "open brave" must not
+        // land in ~/snap/brave just because that directory exists.
+        const appName = target.replace(/\s+(?:app|application|program)$/i, "").trim();
+        const app = looksLikePath(appName) ? null : findApp(appName);
+        if (app) return { kind: "tool", tool: "open_app", args: { name: app.name } };
         // "open <thing>" opens it in its default app: files and folders included.
         if (looksLikePath(target)) {
             return { kind: "tool", tool: "open_path", args: { path: existingFile(resolveFilePhrase(target)) } };
         }
         const dir = spokenPath(target);
         if (dir) return { kind: "tool", tool: "open_path", args: { path: dir } };
-        const appName = target.replace(/\s+(?:app|application|program)$/i, "").trim();
         return { kind: "tool", tool: "open_app", args: { name: appName } };
     }
 

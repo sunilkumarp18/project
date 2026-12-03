@@ -131,6 +131,14 @@ function normalize(s: string): string {
     return s.toLowerCase().replace(/[^a-z0-9]+/g, "");
 }
 
+/** Consonant skeleton: what a name sounds like once vowel guesses are dropped. */
+function soundKey(s: string): string {
+    return s
+        .replace(/[aeiouy]/g, "")
+        .replace(/[kgq]/g, "c")
+        .replace(/(.)\1+/g, "$1");
+}
+
 function editDistance(a: string, b: string): number {
     if (Math.abs(a.length - b.length) > 3) return 99;
     const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -191,6 +199,23 @@ function score(app: AppEntry, query: string): number {
     if (app.keywords.some((k) => qn.length > 2 && normalize(k).includes(qn))) return 60;
     const distance = editDistance(nameN, qn);
     if (qn.length >= 4 && distance <= 2) return 54 - distance * 4;
+    // Speech recognition hears "Brave" as "Braille": same consonants once the vowel
+    // guess is dropped. Only a near-identical skeleton counts, and only as a last resort.
+    const qk = soundKey(qn);
+    const nk = soundKey(nameN);
+    if (qk.length >= 3 && nk.length >= 3 && qk[0] === nk[0] && Math.abs(qk.length - nk.length) <= 1 && editDistance(qk, nk) <= 1) return 50;
+    // Compare against each word as well: "Brave Web Browser" is three names, and the
+    // spoken word only has to sound like one of them. The guards matter: without them
+    // "documents" matches Document Viewer and "notes" matches Fonts.
+    const words = app.name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    if (qk.length >= 3 && words.some((w) => {
+        const wk = soundKey(w);
+        if (wk.length < 3 || wk[0] !== qk[0]) return false;
+        if (Math.abs(wk.length - qk.length) > 1) return false;
+        // "documents" is just the plural of "document", not a different name.
+        if (wk.length !== qk.length && (wk.startsWith(qk) || qk.startsWith(wk) || wk.endsWith(qk) || qk.endsWith(wk))) return false;
+        return editDistance(wk, qk) <= 1;
+    })) return 50;
     return 0;
 }
 
@@ -212,7 +237,25 @@ export function findApp(query: string, apps = loadApps()): AppEntry | null {
         if (!s) continue;
         if (!best || s > best.score) best = { app, score: s };
     }
-    return best && best.score >= 50 ? best.app : null;
+    if (best && best.score >= 50) return best.app;
+
+    // "Braille browser" is one misheard word plus a generic noun.
+    const trimmed = raw.replace(/\s+(?:web\s+)?(?:browser|app|application|program|window)s?$/i, "").trim();
+    if (trimmed && trimmed !== raw) {
+        const hit = findApp(trimmed, apps);
+        if (hit) return hit;
+    }
+    // "braille braiser": one of the words is enough. Alias words ("video") are too
+    // broad to guess from, so they are skipped. Single words never re-enter this.
+    const words = raw.split(/\s+/).filter(Boolean);
+    if (words.length > 1) {
+        for (const word of words) {
+            if (word.length < 5 || ALIASES[normalize(word)]) continue;
+            const hit = findApp(word, apps);
+            if (hit) return hit;
+        }
+    }
+    return null;
 }
 
 export function searchApps(query: string, limit = 20, apps = loadApps()): AppEntry[] {

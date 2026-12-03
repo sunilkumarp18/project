@@ -8,7 +8,8 @@ import { HOME, TMP_DIR, collapseHome, resolveUserPath } from "./paths.ts";
 import { audit, canRead, canRemove, canWrite, isDenied, realPath } from "./policy.ts";
 import { ensureIndex, searchIndex, type DirIndex } from "./indexer.ts";
 import {
-    openApp, openPath, openUrl, setVolume, setMute, systemStatus, startTimer, listTimers, lockScreen, notify,
+    closeApp, openApp, openPath, openUrl, setBrightness, setBluetooth, setMute, setVolume, setWifi,
+    systemStatus, startTimer, listTimers, lockScreen, notify,
 } from "./actions.ts";
 import { loadApps, searchApps } from "./apps.ts";
 import { forgetPlace, rememberPlace } from "./memory.ts";
@@ -23,6 +24,7 @@ export type ToolName =
     | "write_file"
     | "search_text"
     | "open_app"
+    | "close_app"
     | "open_path"
     | "create_directory"
     | "create_files"
@@ -31,6 +33,9 @@ export type ToolName =
     | "open_url"
     | "set_volume"
     | "set_mute"
+    | "set_brightness"
+    | "set_wifi"
+    | "set_bluetooth"
     | "system_status"
     | "set_timer"
     | "list_timers"
@@ -546,6 +551,8 @@ export function runTool(cfg: Config, name: string, args: Record<string, unknown>
             const res = openApp(String(a.name ?? ""));
             return { ...res, path: String(a.name ?? "") };
         }
+        case "close_app":
+            return closeApp(String(a.name ?? ""));
         case "open_path":
             return toolOpenPath(cfg, { path: String(a.path ?? "") });
         case "create_directory":
@@ -566,6 +573,12 @@ export function runTool(cfg: Config, name: string, args: Record<string, unknown>
             return setVolume({ percent: a.percent as number | undefined, delta: a.delta as number | undefined });
         case "set_mute":
             return setMute(Boolean(a.muted ?? true));
+        case "set_brightness":
+            return setBrightness(Number(a.percent ?? 50));
+        case "set_wifi":
+            return setWifi(Boolean(a.enabled ?? true));
+        case "set_bluetooth":
+            return setBluetooth(Boolean(a.enabled ?? true));
         case "system_status":
             return systemStatus((a.topic as InfoTopic | undefined) ?? "all");
         case "set_timer":
@@ -589,6 +602,7 @@ export const TOOL_SPEC = `Tools (JSON args):
 - write_file {"path": string, "content": string} — only works for paths the user authorised.
 - search_text {"query": string, "under"?: string, "limit"?: number} — grep file contents.
 - open_app {"name": string} — launch any installed application by its spoken name.
+- close_app {"name": string} — close a running application.
 - open_path {"path": string} — open a file or folder in its default application.
 - create_directory {"path": string} — make a folder (only under an authorised write path).
 - create_files {"dir": string, "names"?: string[], "content"?: string} — make one or more files inside a folder (same write rules).
@@ -597,6 +611,9 @@ export const TOOL_SPEC = `Tools (JSON args):
 - open_url {"url": string} — open a web address in the browser.
 - set_volume {"percent"?: number, "delta"?: number} — set or change volume; no args reads it.
 - set_mute {"muted": boolean} — mute or unmute sound.
+- set_brightness {"percent": number} — set screen brightness, if the backlight allows it.
+- set_wifi {"enabled": boolean} — turn the Wi-Fi radio on or off.
+- set_bluetooth {"enabled": boolean} — turn Bluetooth on or off.
 - system_status {"topic"?: "all"|"battery"|"wifi"|"time"|"disk"|"memory"|"cpu"|"brightness"|"volume"|"machine"} — battery, wifi network and IP, clock, disk space, memory, load and temperature, brightness, volume.
 - set_timer {"minutes"?: number, "seconds"?: number, "label"?: string} — announce when time is up.
 - list_timers {} — which timers are running.
