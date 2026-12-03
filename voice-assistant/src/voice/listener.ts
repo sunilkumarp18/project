@@ -129,7 +129,10 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
             if (wake.hit && !command) {
                 // Just the wake word: acknowledge and take the next sentence as the request.
                 opts.onStatus?.("awake");
-                if (cfg.wake.ack) await speak(cfg, "Yes?");
+                if (cfg.wake.ack) {
+                    const acks = ["Yes?", "Mm-hm?", "I'm listening.", "Go ahead.", "What can I do?"];
+                    await speak(cfg, acks[Math.floor(Math.random() * acks.length)]);
+                }
                 mic.flush();
                 const follow = await mic.next({ waitMs: 6000 });
                 if (!follow) continue;

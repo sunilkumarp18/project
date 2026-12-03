@@ -12,7 +12,9 @@ import { buildIndex, ensureIndex, loadIndex, indexAgeHours } from "./indexer.ts"
 import { runTurn, describeCalls } from "./brain/agent.ts";
 import { parseCommand } from "./brain/rules.ts";
 import { resolveBackend } from "./brain/llm.ts";
-import { serverUp, startServer, stopServer, SERVER_URL, serverBinary, modelFile, ensureLocalBrain } from "./brain/server.ts";
+import {
+    serverUp, startServer, stopServer, SERVER_URL, serverBinary, modelFile, gpuBinary, usingGpu, ensureLocalBrain,
+} from "./brain/server.ts";
 import { MicStream, recordUtterance, detectPlayer, micAvailable } from "./voice/audio.ts";
 import { transcribePcm, sttReady, whisperModel } from "./voice/stt.ts";
 import { speak, ttsReady } from "./voice/tts.ts";
@@ -236,6 +238,7 @@ async function doctor(cfg: Config): Promise<void> {
     line(cfg.wake.enabled, "wake word", cfg.wake.words.join(", "));
     const modelOk = existsSync(modelFile(cfg)) && existsSync(serverBinary());
     line(modelOk, "local language model", modelOk ? modelFile(cfg) : "not installed — run: nec setup");
+    line(usingGpu() ? true : "warn", "gpu (Vulkan)", usingGpu() ? `${gpuBinary()} — started on the next brain start` : "not installed (CPU only) — run: NEC_GPU=1 nec setup");
     const up = await serverUp();
     line(up ? true : "warn", "model server", up ? SERVER_URL : "not running (started on demand, or: nec brain start)");
     const index = loadIndex();

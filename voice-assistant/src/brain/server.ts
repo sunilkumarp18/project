@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+    appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import { DATA_DIR, LLAMA_DIR, MODELS_DIR } from "../paths.ts";
+import { DATA_DIR, LLAMA_DIR, MODELS_DIR, RUNTIME_DIR } from "../paths.ts";
 import type { Config } from "../config.ts";
 
 const PID_FILE = join(DATA_DIR, "llama.pid");
@@ -11,8 +13,18 @@ export const SERVER_URL = `http://127.0.0.1:${SERVER_PORT}/v1`;
 /** The name the server advertises, so the client does not care which file is loaded. */
 export const MODEL_ALIAS = "necro";
 
+/** A GPU-enabled (Vulkan) llama.cpp build, installed by: nec setup --gpu */
+export function gpuBinary(): string {
+    return join(RUNTIME_DIR, "llama-vulkan", "llama-server");
+}
+
+/** Prefer the GPU build when it is installed, else the CPU build. */
 export function serverBinary(): string {
-    return join(LLAMA_DIR, "llama-server");
+    return existsSync(gpuBinary()) ? gpuBinary() : join(LLAMA_DIR, "llama-server");
+}
+
+export function usingGpu(): boolean {
+    return existsSync(gpuBinary());
 }
 
 /** Models this build supports, best first. A larger file wins once it is complete. */
@@ -86,48 +98,75 @@ export async function ensureLocalBrain(cfg: Config, verbose = false): Promise<"r
     return res.ok ? "started" : "failed";
 }
 
-export async function startServer(cfg: Config, { quiet = false } = {}): Promise<{ ok: boolean; detail: string }> {
-    if (await serverUp()) return { ok: true, detail: `already running at ${SERVER_URL}` };
-    if (!existsSync(serverBinary())) {
-        return { ok: false, detail: `llama-server missing at ${serverBinary()} — run: nec setup` };
-    }
-    if (!modelLooksComplete(modelFile(cfg))) {
-        return { ok: false, detail: `model missing or incomplete at ${modelFile(cfg)} — run: nec setup` };
-    }
+/** One start attempt with a given binary; waits until the server answers. */
+async function spawnServer(
+    cfg: Config,
+    binary: string,
+    gpuLayers: string,
+    quiet: boolean,
+): Promise<{ ok: boolean; detail: string }> {
+    appendFileSync(LOG_FILE, `\n--- ${new Date().toISOString()} starting ${binary} (gpu layers ${gpuLayers}) ---\n`);
     const logFd = openSync(LOG_FILE, "a");
-    const child = spawn(serverBinary(), [
+    const child = spawn(binary, [
         "-m", modelFile(cfg),
         "--host", "127.0.0.1",
         "--port", String(SERVER_PORT),
         "-c", "4096",
         "-t", String(Math.max(4, cfg.stt.threads)),
-        "-ngl", "0",
+        "-ngl", gpuLayers,
         "--alias", MODEL_ALIAS,
-        "--log-disable",
     ], { detached: true, stdio: ["ignore", logFd, logFd] });
     child.unref();
     closeSync(logFd);
-    writeFileSync(PID_FILE, String(child.pid ?? ""));
 
     let exited = false;
     child.once("exit", () => { exited = true; });
 
-    const deadline = Date.now() + 90000;
+    const deadline = Date.now() + 120000;
     while (Date.now() < deadline) {
         if (await serverUp(500)) {
-            if (!quiet) console.log(`Local model ready at ${SERVER_URL} (pid ${child.pid}).`);
-            return { ok: true, detail: `started pid ${child.pid}` };
+            writeFileSync(PID_FILE, String(child.pid ?? ""));
+            if (!quiet) {
+                const where = gpuLayers === "0" ? "on the CPU" : "on the GPU";
+                console.log(`Local model ready at ${SERVER_URL} (pid ${child.pid}, ${where}).`);
+            }
+            return { ok: true, detail: `started pid ${child.pid}, gpu layers ${gpuLayers}` };
         }
         if (exited) break;
         await Bun.sleep(500);
     }
-    try { unlinkSync(PID_FILE); } catch { /* ignore */ }
     return {
         ok: false,
         detail: exited
-            ? `llama-server exited during startup; see ${LOG_FILE}`
-            : `model did not become ready within 90s; see ${LOG_FILE}`,
+            ? `${binary} exited during startup; see ${LOG_FILE}`
+            : `${binary} did not become ready within 120s; see ${LOG_FILE}`,
     };
+}
+
+/** Start the model server, on the GPU when the GPU build is installed, with a CPU fallback. */
+export async function startServer(cfg: Config, { quiet = false } = {}): Promise<{ ok: boolean; detail: string }> {
+    if (await serverUp()) return { ok: true, detail: `already running at ${SERVER_URL}` };
+    if (!modelLooksComplete(modelFile(cfg))) {
+        return { ok: false, detail: `model missing or incomplete at ${modelFile(cfg)} — run: nec setup` };
+    }
+
+    const attempts: Array<{ binary: string; gpuLayers: string }> = [];
+    if (usingGpu()) {
+        attempts.push({ binary: gpuBinary(), gpuLayers: "99" });
+        attempts.push({ binary: join(LLAMA_DIR, "llama-server"), gpuLayers: "0" });
+    } else {
+        attempts.push({ binary: join(LLAMA_DIR, "llama-server"), gpuLayers: "0" });
+    }
+
+    let detail = "no llama-server binary found — run: nec setup";
+    for (const attempt of attempts) {
+        if (!existsSync(attempt.binary)) continue;
+        const res = await spawnServer(cfg, attempt.binary, attempt.gpuLayers, quiet);
+        if (res.ok) return res;
+        detail = res.detail;
+        if (!quiet) console.log(`! ${res.detail} — trying the next option`);
+    }
+    return { ok: false, detail };
 }
 
 export function stopServer(): { ok: boolean; detail: string } {

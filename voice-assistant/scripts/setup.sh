@@ -69,6 +69,24 @@ if [ ! -x "$RT/llama/llama-server" ]; then
   cp "$WORK/lbuild/bin"/*.so* "$RT/llama/" 2>/dev/null || true
 fi
 
+# ---- GPU (Vulkan) llama.cpp ----
+# The CPU build works everywhere; a Vulkan build uses the NVIDIA/AMD GPU when the
+# machine has one. It is small (about 35 MB), so it is installed automatically
+# when a GPU is present (skip with NEC_GPU=0).
+LLAMA_BUILD="${LLAMA_BUILD:-b12966}"
+if [ "${NEC_GPU:-auto}" != "0" ]; then
+  if command -v nvidia-smi >/dev/null 2>&1 && [ ! -x "$RT/llama-vulkan/llama-server" ]; then
+    say "installing the GPU (Vulkan) language model server"
+    mkdir -p "$RT/llama-vulkan"
+    if curl -fL --progress-bar -o "$WORK/llama-vulkan.tgz" \
+      "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_BUILD/llama-$LLAMA_BUILD-bin-ubuntu-vulkan-x64.tar.gz"; then
+      tar -xzf "$WORK/llama-vulkan.tgz" -C "$WORK" >/dev/null 2>&1
+      cp -a "$WORK/llama-$LLAMA_BUILD/." "$RT/llama-vulkan/" 2>/dev/null || true
+    fi
+    [ -x "$RT/llama-vulkan/llama-server" ] || say "GPU build not installed (the CPU build is still used)"
+  fi
+fi
+
 if [ ! -s "$RT/models/$LLM_MODEL" ]; then
   say "downloading brain model $LLM_MODEL (~1 GB)"
   curl -fL --progress-bar -o "$RT/models/$LLM_MODEL" "$LLM_URL"

@@ -127,16 +127,25 @@ export function wifiInfo(): WifiInfo {
 
 export interface TimeInfo {
     clock: string;
+    meridiem: string;
     date: string;
     timezone: string;
     uptimeHours: number;
 }
 
+/** 1st, 2nd, 3rd, 4th... so the date reads like speech, not like a log. */
+function ordinal(day: number): string {
+    if (day % 100 >= 11 && day % 100 <= 13) return `${day}th`;
+    return `${day}${["th", "st", "nd", "rd"][day % 10] ?? "th"}`;
+}
+
 export function timeInfo(): TimeInfo {
     const now = new Date();
+    const h24 = now.getHours();
     return {
-        clock: now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
-        date: now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
+        clock: `${((h24 + 11) % 12) + 1}:${String(now.getMinutes()).padStart(2, "0")}`,
+        meridiem: h24 < 12 ? "in the morning" : h24 < 18 ? "in the afternoon" : "in the evening",
+        date: `${now.toLocaleDateString("en-GB", { weekday: "long" })} the ${ordinal(now.getDate())} of ${now.toLocaleDateString("en-GB", { month: "long" })}`,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         uptimeHours: Math.floor(uptime() / 3600),
     };
@@ -217,8 +226,11 @@ export function machineInfo(): { hostname: string; distro: string; kernel: strin
     };
 }
 
-export type InfoTopic =
-    | "all" | "battery" | "wifi" | "network" | "time" | "disk" | "memory" | "cpu" | "brightness" | "volume" | "machine";
+/*
+ * These sentences are spoken aloud, so they are written the way a person would
+ * answer a question: contractions, round numbers, no abbreviations, no log lines.
+ * A "metrics dump" is exactly what made Necro sound like a computer.
+ */
 
 function humanMinutes(minutes: number): string {
     const h = Math.floor(minutes / 60);
@@ -228,97 +240,105 @@ function humanMinutes(minutes: number): string {
     return `${m} minutes`;
 }
 
-function batteryLine(): string | null {
+export function humanTime(): string {
+    const t = timeInfo();
+    return `It's ${t.clock} ${t.meridiem}, on ${t.date}.`;
+}
+
+export function humanBattery(): string | null {
     const b = batteryInfo();
     if (!b) return null;
-    const state = b.state.toLowerCase();
-    const left = b.minutesLeft ? `, about ${humanMinutes(b.minutesLeft)} left` : "";
-    const plug = b.onAc === false ? "" : b.onAc ? ", plugged in" : "";
-    return `battery ${b.percent} percent (${state}${left}${plug})`;
+    const plug = b.onAc ? ", and it's plugged in" : b.onAc === false ? ", and it's unplugged" : "";
+    if (b.percent >= 100) return `Your battery's full${plug}.`;
+    const left = b.minutesLeft ? `, with about ${humanMinutes(b.minutesLeft)} left` : "";
+    if (b.percent <= 10) return `Your battery's down to ${b.percent} percent${left}${plug} — you might want to plug it in.`;
+    return `Your battery's at ${b.percent} percent${left}${plug}.`;
 }
 
-function wifiLine(): string {
+export function humanWifi(): string {
     const w = wifiInfo();
-    if (!w.ssid && !w.ipv4) return "wifi is off and there is no network address";
-    const parts: string[] = [];
-    parts.push(w.ssid ? `wifi "${w.ssid}"` : "no wifi network");
-    if (w.signal !== null) parts.push(`signal ${w.signal} percent`);
-    if (w.security) parts.push(w.security);
-    if (w.ipv4) parts.push(`address ${w.ipv4}`);
-    if (w.gateway) parts.push(`gateway ${w.gateway}`);
-    if (!w.ipv4) parts.push("not connected");
-    return parts.join(", ");
+    if (!w.ssid && !w.ipv4) return "You're offline — there's no wifi connection.";
+    const head = [w.ssid ? `You're on "${w.ssid}"` : "You're not on a wifi network"];
+    if (w.signal !== null) head.push(`the signal's around ${w.signal} percent`);
+    if (w.security) head.push(w.security === "WPA2" ? "it's a secure network" : `it's ${w.security}`);
+    const tail: string[] = [];
+    if (w.ipv4) tail.push(`Your address is ${w.ipv4}`);
+    if (w.gateway) tail.push(`your router's at ${w.gateway}`);
+    const headText = `${head.join(", ")}.`;
+    return tail.length ? `${headText} ${tail.join(", ")}.` : headText;
 }
 
-/** A spoken one-liner per topic; "all" bundles the essentials. */
+export function humanDisk(): string | null {
+    const d = diskInfo();
+    if (!d) return null;
+    if (d.freeGb < 5) return `Only ${d.freeGb} gigabytes of ${d.totalGb} left — the disk is getting full.`;
+    return `You have ${d.freeGb} gigabytes free out of ${d.totalGb}, so about ${d.usedPercent} percent used.`;
+}
+
+export function humanMemory(): string | null {
+    const m = memoryInfo();
+    if (!m) return null;
+    return `Memory's at ${m.usedPercent} percent, ${m.usedGb} of ${m.totalGb} gigabytes.`;
+}
+
+export function humanCpu(): string {
+    const c = cpuInfo();
+    const bits = [c.load1 > c.cores ? "It's pretty busy" : c.load1 > c.cores / 2 ? "It's fairly busy" : "It's running quietly"];
+    bits.push(`load's about ${c.load1.toFixed(1)} across ${c.cores} threads`);
+    if (c.tempC !== null) bits.push(c.tempC >= 80 ? `and it's warm at ${c.tempC} degrees` : `${c.tempC} degrees`);
+    if (c.mhz) bits.push(`${(c.mhz / 1000).toFixed(1)} gigahertz`);
+    return `${bits.join(", ")}.`;
+}
+
+export function humanBrightness(): string | null {
+    const b = brightnessPercent();
+    return b === null ? null : `The screen's at ${b} percent brightness.`;
+}
+
+export function humanVolume(): string | null {
+    const v = volumePercent();
+    return v === null ? null : `The volume's at ${v} percent.`;
+}
+
+export function humanMachine(): string {
+    const m = machineInfo();
+    return `This is ${m.hostname}, running ${m.distro} with kernel ${m.kernel}, on ${m.desktop}, signed in as ${m.user}.`;
+}
+
+export type InfoTopic =
+    | "all" | "battery" | "wifi" | "network" | "time" | "disk" | "memory" | "cpu" | "brightness" | "volume" | "machine";
+
+/** A spoken answer per topic; "all" is the rundown, in the order people ask. */
 export function systemReport(topic: InfoTopic = "all"): { ok: boolean; text: string; topic: InfoTopic } {
-    const t = timeInfo();
+    const answer = (text: string | null, fallback: string): { ok: boolean; text: string; topic: InfoTopic } =>
+        text ? { ok: true, text, topic } : { ok: false, text: fallback, topic };
+
     switch (topic) {
-        case "battery": {
-            const line = batteryLine();
-            return line
-                ? { ok: true, text: `Battery ${line.replace(/^battery /, "")}.`, topic }
-                : { ok: false, text: "I cannot find a battery on this machine.", topic };
-        }
+        case "battery":
+            return answer(humanBattery(), "I can't find a battery on this machine.");
         case "wifi":
         case "network":
-            return { ok: true, text: `Network: ${wifiLine()}.`, topic };
+            return { ok: true, text: humanWifi(), topic };
         case "time":
-            return { ok: true, text: `It is ${t.clock} on ${t.date}, timezone ${t.timezone}.`, topic };
-        case "disk": {
-            const d = diskInfo();
-            return d
-                ? { ok: true, text: `Disk: ${d.freeGb} gigabytes free of ${d.totalGb}, ${d.usedPercent} percent used.`, topic }
-                : { ok: false, text: "I cannot read the disk usage here.", topic };
-        }
-        case "memory": {
-            const m = memoryInfo();
-            return m
-                ? { ok: true, text: `Memory: ${m.usedPercent} percent used, ${m.usedGb} of ${m.totalGb} gigabytes.`, topic }
-                : { ok: false, text: "I cannot read the memory usage here.", topic };
-        }
-        case "cpu": {
-            const c = cpuInfo();
-            const bits = [`load ${c.load1.toFixed(2)} over ${c.cores} threads`];
-            if (c.tempC !== null) bits.push(`${c.tempC} degrees`);
-            if (c.mhz) bits.push(`${(c.mhz / 1000).toFixed(1)} gigahertz`);
-            return { ok: true, text: `Processor: ${bits.join(", ")}.`, topic };
-        }
-        case "brightness": {
-            const b = brightnessPercent();
-            return b === null
-                ? { ok: false, text: "This screen does not report a brightness level.", topic }
-                : { ok: true, text: `Screen brightness is ${b} percent.`, topic };
-        }
-        case "volume": {
-            const v = volumePercent();
-            return v === null
-                ? { ok: false, text: "I cannot read the volume here.", topic }
-                : { ok: true, text: `Volume is ${v} percent.`, topic };
-        }
-        case "machine": {
-            const m = machineInfo();
-            return { ok: true, text: `${m.hostname}, ${m.distro}, kernel ${m.kernel}, ${m.desktop} desktop, user ${m.user}.`, topic };
-        }
+            return { ok: true, text: humanTime(), topic };
+        case "disk":
+            return answer(humanDisk(), "I can't read the disk usage here.");
+        case "memory":
+            return answer(humanMemory(), "I can't read the memory usage here.");
+        case "cpu":
+            return { ok: true, text: humanCpu(), topic };
+        case "brightness":
+            return answer(humanBrightness(), "This screen doesn't report a brightness level.");
+        case "volume":
+            return answer(humanVolume(), "I can't read the volume here.");
+        case "machine":
+            return { ok: true, text: humanMachine(), topic };
         default: {
-            const parts: string[] = [];
-            parts.push(`It is ${t.clock} on ${t.date}`);
-            const battery = batteryLine();
-            if (battery) parts.push(battery);
-            parts.push(wifiLine());
-            const m = memoryInfo();
-            if (m) parts.push(`memory ${m.usedPercent} percent used`);
-            const d = diskInfo();
-            if (d) parts.push(`${d.freeGb} gigabytes free`);
-            const c = cpuInfo();
-            parts.push(`load ${c.load1.toFixed(2)}`);
-            if (c.tempC !== null) parts.push(`${c.tempC} degrees`);
-            const b = brightnessPercent();
-            if (b !== null) parts.push(`brightness ${b} percent`);
-            const v = volumePercent();
-            if (v !== null) parts.push(`volume ${v} percent`);
-            parts.push(`up ${t.uptimeHours} hours`);
-            return { ok: true, text: `System: ${parts.join(", ")}.`, topic };
+            const parts = [
+                humanTime(), humanBattery(), humanWifi(), humanMemory(), humanDisk(),
+                humanCpu(), humanBrightness(), humanVolume(),
+            ].filter((p): p is string => Boolean(p));
+            return { ok: true, text: parts.join(" "), topic };
         }
     }
 }

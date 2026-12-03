@@ -1,13 +1,25 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { TMP_DIR } from "../paths.ts";
 import { playWav } from "./audio.ts";
 import type { Config } from "../config.ts";
 
+/**
+ * The voice to speak with: the high-quality version of the configured voice when
+ * it has fully downloaded, because it sounds markedly less synthetic.
+ */
+export function ttsVoice(cfg: Config): string {
+    const high = join(dirname(cfg.tts.voice), "en_US-lessac-high.onnx");
+    try {
+        if (statSync(high).size > 50 * 1024 * 1024) return high;
+    } catch { /* not downloaded yet, keep the configured voice */ }
+    return cfg.tts.voice;
+}
+
 export function ttsReady(cfg: Config): { ok: boolean; reason?: string } {
     if (!existsSync(cfg.tts.binary)) return { ok: false, reason: `piper not found at ${cfg.tts.binary} (run: nec setup)` };
-    if (!existsSync(cfg.tts.voice)) return { ok: false, reason: `voice not found at ${cfg.tts.voice} (run: nec setup)` };
+    if (!existsSync(ttsVoice(cfg))) return { ok: false, reason: `voice not found at ${ttsVoice(cfg)} (run: nec setup)` };
     return { ok: true };
 }
 
@@ -31,7 +43,14 @@ export function synthesize(cfg: Config, text: string): string {
     const clean = speakable(text);
     if (!clean) throw new Error("nothing to say");
     const out = join(TMP_DIR, `say-${Date.now()}.wav`);
-    const args = ["--model", cfg.tts.voice, "--output_file", out];
+    // Slightly slower and with a beat between sentences: closer to a person
+    // taking their time than to a synthesiser reading a line.
+    const args = [
+        "--model", ttsVoice(cfg),
+        "--output_file", out,
+        "--length_scale", "1.04",
+        "--sentence_silence", "0.4",
+    ];
     if (cfg.tts.speaker > 0) args.push("--speaker", String(cfg.tts.speaker));
     const res = spawnSync(cfg.tts.binary, args, {
         input: clean,

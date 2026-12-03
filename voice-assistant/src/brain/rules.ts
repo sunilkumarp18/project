@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { HOME, collapseHome } from "../paths.ts";
+import { humanTime } from "../systeminfo.ts";
 import type { ToolResult } from "../tools.ts";
 
 export type Parsed =
@@ -226,11 +227,7 @@ export function parseCommand(input: string): Parsed | null {
         };
     }
     if (/^(what('s| is)? the )?(time|date)\b/i.test(t)) {
-        const now = new Date();
-        return {
-            kind: "answer",
-            answer: `It is ${now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} on ${now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}.`,
-        };
+        return { kind: "answer", answer: humanTime() };
     }
 
     // ---- system actions ----
