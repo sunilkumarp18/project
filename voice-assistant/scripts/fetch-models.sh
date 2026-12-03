@@ -28,11 +28,11 @@ fetch() {
 
 fetch qwen2.5-3b-instruct-q4_k_m.gguf \
   "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf" \
-  1700000000
+  2104932768
 
 fetch ggml-small.en.bin \
   "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin" \
-  400000000
+  487614201
 
 echo
 echo "restart the brain to use a newly downloaded model:"

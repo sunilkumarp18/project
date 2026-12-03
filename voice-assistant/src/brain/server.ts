@@ -52,11 +52,13 @@ export function modelFile(cfg: Config): string {
  * prove the file is complete - serving a truncated model crashes llama-server.
  */
 const MIN_BYTES: Record<string, number> = {
-    "qwen2.5-3b-instruct-q4_k_m.gguf": 1_700_000_000,
-    "qwen2.5-1.5b-instruct-q4_k_m.gguf": 900_000_000,
-    "llama-3.2-3b-instruct-q4_k_m.gguf": 1_700_000_000,
-    "ggml-base.en.bin": 100_000_000,
-    "ggml-small.en.bin": 400_000_000,
+    // Exact published sizes (from the download's content-length), so a download
+    // that stalls at 90% is never mistaken for a finished model.
+    "qwen2.5-3b-instruct-q4_k_m.gguf": 2_104_932_768,
+    "qwen2.5-1.5b-instruct-q4_k_m.gguf": 1_117_320_736,
+    "llama-3.2-3b-instruct-q4_k_m.gguf": 2_000_000_000,
+    "ggml-base.en.bin": 140_000_000,
+    "ggml-small.en.bin": 487_614_201,
 };
 
 function modelLooksComplete(path: string): boolean {

@@ -11,8 +11,8 @@ NEC="$HERE/bin/nec"
 
 BIG="$DEST/qwen2.5-3b-instruct-q4_k_m.gguf"
 SMALL="$DEST/ggml-small.en.bin"
-BIG_MIN=1700000000
-SMALL_MIN=400000000
+BIG_MIN=2104932768
+SMALL_MIN=487614201
 
 size() { stat -c %s "$1" 2>/dev/null || echo 0; }
 say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" | tee -a "$LOG"; }

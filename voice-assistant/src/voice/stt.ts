@@ -13,7 +13,7 @@ export function whisperModel(cfg: Config): string {
     const small = join(dirname(cfg.stt.model), "ggml-small.en.bin");
     try {
         // A partially downloaded file is useless to whisper, so require the full size.
-        if (statSync(small).size > 400_000_000) return small;
+        if (statSync(small).size >= 487_614_201) return small;
     } catch { /* not downloaded */ }
     return cfg.stt.model;
 }
