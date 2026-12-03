@@ -81,11 +81,14 @@ export function defaultConfig(): Config {
             binary: join(DATA_DIR, "bin", "whisper-cli"),
             model: join(MODELS_DIR, "ggml-base.en.bin"),
             language: "en",
-            threads: Math.max(4, Math.min(8, Number(process.env.NPROC ?? 0) || 8)),
+            // whisper.cpp is fastest at one thread per physical core; more just adds
+            // contention. 6 on this laptop: 1.8 s for a short command.
+            threads: Math.max(4, Math.min(6, Math.floor((Number(process.env.NPROC) || 12) / 2))),
         },
         tts: {
             binary: join(DATA_DIR, "piper", "piper"),
-            voice: join(VOICES_DIR, "en_US-lessac-medium.onnx"),
+            // A British/Scottish female voice: Necro's lead. `nec voice <name>` switches it.
+            voice: join(VOICES_DIR, "en_GB-cori-high.onnx"),
             speaker: 0,
             player: "auto",
             enabled: true,
@@ -96,7 +99,7 @@ export function defaultConfig(): Config {
             baseUrl: "",
             model: "necro",
             apiKeyEnv: "OPENAI_API_KEY",
-            maxTokens: 400,
+            maxTokens: 240,
             temperature: 0.2,
             allowFallback: true,
         },
@@ -105,17 +108,24 @@ export function defaultConfig(): Config {
             silenceDb: null,
             maxSeconds: 20,
             waitSeconds: 8,
-            hangoverMs: 850,
+            hangoverMs: 650,
         },
         wake: {
             enabled: true,
-            words: ["hey necro", "hi necro", "okay necro", "necro", "neckro", "nekro", "inacro", "necroh", "jarvis"],
+            // Speech recognition hears the name as "negra", "neckra" and so on; the
+            // listener also compares a phonetic skeleton, so these are belt and braces.
+            words: [
+                "hey necro", "hi necro", "okay necro", "necro", "negra", "neckra", "nechro",
+                "nekro", "neekro", "nikro", "nicro", "necroh", "inacro", "jarvis",
+            ],
             conversationMs: 8000,
             ack: true,
         },
         policy: {
             readRoots: ["~"],
-            writeAllow: [],
+            // The folder the user keeps their work in, so "create a file in workspace"
+            // just works. Everything else still needs `nec policy allow-write`.
+            writeAllow: ["~/workspace/**"],
             deny: [],
         },
         index: {

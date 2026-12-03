@@ -9,6 +9,20 @@ export type Parsed =
     | { kind: "answer"; answer: string }
     | { kind: "exit" };
 
+/**
+ * The file Necro last read or wrote: "rewrite it" and "what does it say" mean this
+ * one, the way whoever said it means it.
+ */
+let lastFile: string | null = null;
+
+export function noteFile(path: string | null): void {
+    if (path) lastFile = path;
+}
+
+export function lastFilePath(): string | null {
+    return lastFile;
+}
+
 const FILLERS = [
     /^(hey|ok|okay|hi|hello)\s+(necro|neckro|nekro|inacro|necroh|assistant|computer)\b[,]?\s*/i,
     /^(can|could|would)\s+you\s+(please\s+)?/i,
@@ -182,10 +196,11 @@ const TOPIC_WORDS: Array<[RegExp, string]> = [
     [/\b(?:wifi|wi-fi|wireless|ssid)\b/i, "wifi"],
     [/\b(?:network|ip address|am i online|internet connection)\b/i, "network"],
     [/\bbattery\b/i, "battery"],
-    [/\b(?:time|clock|what time)\b/i, "time"],
+    [/\b(?:time|clock|date|day of the week)\b/i, "time"],
     [/\b(?:disk|storage|space|hard drive|ssd)\b/i, "disk"],
     [/\b(?:memory|ram)\b/i, "memory"],
     [/\b(?:cpu|processor|load|temperature)\b/i, "cpu"],
+    [/\b(?:gpu|graphics card|video card|nvidia|graphics)\b/i, "gpu"],
     [/\b(?:brightness|screen bright)\b/i, "brightness"],
     [/\b(?:volume|sound level|loud)\b/i, "volume"],
 ];
@@ -195,8 +210,8 @@ function infoTopic(t: string): string | null {
     if (/^(?:system status|status report|status|how is my (?:laptop|system|pc|computer|machine)|laptop status|system info|system information)$/i.test(t)) {
         return "all";
     }
-    if (/^(?:what(?:'s| is) my |how(?:'s| is) my |what is the |how much |show |check |tell me |which )/i.test(t) &&
-        /\b(?:wifi|wi-fi|wireless|ssid|network|battery|time|date|clock|disk|storage|space|memory|ram|cpu|processor|brightness|volume)\b/i.test(t)) {
+    if (/^(?:what(?:'s| is) my |how(?:'s| is) my |what(?:'s| is)(?: the)? |how much |show |check |tell me |which )/i.test(t) &&
+        /\b(?:wifi|wi-fi|wireless|ssid|network|battery|time|date|clock|disk|storage|space|memory|ram|cpu|processor|gpu|graphics|nvidia|brightness|volume)\b/i.test(t)) {
         for (const [re, topic] of TOPIC_WORDS) {
             if (re.test(t)) return topic;
         }
@@ -226,7 +241,11 @@ export function parseCommand(input: string): Parsed | null {
                 "Just say something like: hey necro, which wifi am I on.",
         };
     }
-    if (/^(what('s| is)? the )?(time|date)\b/i.test(t)) {
+    // The clock and the date, in words: "It's 8:55 in the evening, on Thursday the 3rd
+    // of December." Never "2026-12-03".
+    if (
+        /^(?:what(?:'s| is)?\s+(?:the\s+)?(?:time|date|day)(?:\s+(?:today|now|is it|right now|please|it))?|what\s+(?:time|date|day)\s+is\s+it(?:\s+today)?|what\s+day\s+is\s+(?:it|today)|(?:tell|give)\s+me\s+the\s+(?:time|date)(?:\s+today)?|(?:current\s+)?(?:time|date)\s+(?:now|today)|today'?s\s+date)$/i.test(t)
+    ) {
         return { kind: "answer", answer: humanTime() };
     }
 
@@ -243,6 +262,11 @@ export function parseCommand(input: string): Parsed | null {
     }
     if (/^(?:mute|silence|be quiet|sound off)$/i.test(t)) return { kind: "tool", tool: "set_mute", args: { muted: true } };
     if (/^(?:unmute|sound on)$/i.test(t)) return { kind: "tool", tool: "set_mute", args: { muted: false } };
+
+    // "where's my gpu", "do I have a graphics card": a machine fact, not a file search.
+    if (/\b(?:gpu|graphics card|video card|nvidia)\b/i.test(t) && !/\b(?:file|folder|driver|project)\b/i.test(t)) {
+        return { kind: "tool", tool: "system_status", args: { topic: "gpu" } };
+    }
 
     // Everything about the machine itself: battery, wifi, clock, disk, memory...
     const topic = infoTopic(t);
@@ -285,10 +309,45 @@ export function parseCommand(input: string): Parsed | null {
     }
 
     // create a folder / make a directory
+    // "create a folder inside workspace called reports", same shapes as files below.
+    m = t.match(
+        /^(?:create|make|add)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?:folder|directory|dir)\s+(?:in|inside|under|into|at)\s+(.+?)\s+(?:called|named)\s+(.+)$/i,
+    );
+    if (m) {
+        const parent = pathOrSpoken(m[1]) ?? (m[1].trim().startsWith("/") ? unquote(m[1]) : join(HOME, unquote(m[1])));
+        return { kind: "tool", tool: "create_directory", args: { path: join(parent, unquote(m[2])) } };
+    }
+    m = t.match(
+        /^(?:create|make|add)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?:folder|directory|dir)\s+(?:called\s+|named\s+)?(.+?)\s+(?:in|inside|under|into|at)\s+(.+)$/i,
+    );
+    if (m) {
+        const parent = pathOrSpoken(m[2]) ?? (m[2].trim().startsWith("/") ? unquote(m[2]) : join(HOME, unquote(m[2])));
+        return { kind: "tool", tool: "create_directory", args: { path: join(parent, unquote(m[1])) } };
+    }
+
     m = t.match(/^(?:create|make|add)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?:folder|directory|dir)\s+(?:called\s+|named\s+)?(.+)$/i);
     if (m) return { kind: "tool", tool: "create_directory", args: { path: unquote(m[1]) } };
     m = t.match(/^(?:create|make)\s+(?:the\s+)?(?:folder|directory)\s+(.+)$/i);
     if (m) return { kind: "tool", tool: "create_directory", args: { path: unquote(m[1]) } };
+
+    // create a file: "create a file inside workspace directory named sunil", the
+    // folder spoken either before or after the name.
+    m = t.match(
+        /^(?:create|make|add|touch|write)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+)*(?:file|document)\s+(?:in|inside|under|into|at)\s+(.+?)\s+(?:called|named)\s+(.+)$/i,
+    );
+    if (m) {
+        const folder = pathOrSpoken(m[1]) ?? (m[1].trim().startsWith("/") ? unquote(m[1]) : join(HOME, unquote(m[1])));
+        return { kind: "tool", tool: "write_file", args: { path: join(folder, unquote(m[2])), content: "" } };
+    }
+    m = t.match(
+        /^(?:create|make|add|touch|write)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+)*(?:file|document)\s+(?:called\s+|named\s+)?(.+?)\s+(?:in|inside|under|into|at)\s+(.+)$/i,
+    );
+    if (m) {
+        const folder = pathOrSpoken(m[2]) ?? (m[2].trim().startsWith("/") ? unquote(m[2]) : join(HOME, unquote(m[2])));
+        return { kind: "tool", tool: "write_file", args: { path: join(folder, unquote(m[1])), content: "" } };
+    }
+    m = t.match(/^(?:create|make|add|touch)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+)*(?:file|document)\s+(?:called\s+|named\s+)(.+)$/i);
+    if (m) return { kind: "tool", tool: "write_file", args: { path: join(HOME, unquote(m[1])), content: "" } };
 
     // installed applications
     if (/^(?:what|which|list|show)(?:\s+\w+){0,3}\s+(?:apps|applications|programs)(?:\s+(?:are\s+)?(?:installed|available))?/i.test(t)) {
@@ -308,8 +367,18 @@ export function parseCommand(input: string): Parsed | null {
         return { kind: "tool", tool: "write_file", args: { path: unquote(m[1]), content: unquote(m[2]) } };
     }
 
+    // "what is written inside it" / "what does it say": the file just used.
+    if (/^(?:what(?:'s| is)?\s+(?:written\s+)?(?:in\s+|inside\s+|on\s+)?(?:it|that|the file)|what\s+does\s+it\s+say|read\s+it(?:\s+out)?)$/i.test(t) && lastFile) {
+        return { kind: "tool", tool: "read_file", args: { path: lastFile } };
+    }
+    // "rewrite it with hello", "replace it with hello this is sunil"
+    m = t.match(/^(?:rewrite|overwrite|replace|update|change)\s+(?:it|that|the file|that file)(?:\s+(?:too|now|please))?[?,]?\s*(?:with|to|as|saying|so it says)?\s*(.+)$/i);
+    if (m && lastFile) {
+        return { kind: "tool", tool: "write_file", args: { path: lastFile, content: unquote(m[1]) } };
+    }
+
     // read <path> / open <path> / show me <path>
-    m = text.match(/^(?:read|open|cat|show|display)\s+(?:me\s+)?(?:the\s+)?(?:contents?\s+of\s+)?(?:the\s+file\s+)?(.+)$/i);
+    m = text.match(/^(?:read|open|cat|show|display)\s+(?:me\s+)?(?:the\s+file\s+|the\s+)?(?:contents?\s+of\s+)?(.+)$/i);
     if (m) {
         const ref = resolveFilePhrase(m[1]);
         const direct = unquote(ref);
@@ -389,6 +458,7 @@ export function summarize(tool: string, result: ToolResult, maxChars = 420): str
 
     if (tool === "read_file") {
         const body = text.replace(/^Contents of [^\n]*\n/, "").replace(/\s+/g, " ").trim();
+        if (!body) return "That file is empty.";
         const short = body.length <= maxChars ? body : body.slice(0, maxChars);
         return body.length <= maxChars ? short : `${short} That is the beginning of the file.`;
     }

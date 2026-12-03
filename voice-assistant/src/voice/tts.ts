@@ -1,20 +1,83 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { TMP_DIR } from "../paths.ts";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { TMP_DIR, VOICES_DIR } from "../paths.ts";
 import { playWav } from "./audio.ts";
 import type { Config } from "../config.ts";
 
 /**
- * The voice to speak with: the high-quality version of the configured voice when
- * it has fully downloaded, because it sounds markedly less synthetic.
+ * The voices Necro leads with when the configured one is not on disk: a Scottish and
+ * an English female voice, both 22 kHz, then the American one as a last resort.
  */
-export function ttsVoice(cfg: Config): string {
-    const high = join(dirname(cfg.tts.voice), "en_US-lessac-high.onnx");
+export const LEAD_VOICES: Array<{ file: string; label: string }> = [
+    { file: "en_GB-cori-high.onnx", label: "Cori — British female" },
+    { file: "en_GB-alba-medium.onnx", label: "Alba — Scottish female" },
+    { file: "en_US-lessac-high.onnx", label: "Lessac — American female" },
+    { file: "en_US-lessac-medium.onnx", label: "Lessac — American female (medium)" },
+];
+
+/**
+ * A voice counts only when the whole file and its config are there, and when this
+ * Piper can actually pronounce it: the 2023 build cannot handle models whose phoneme
+ * map uses multi-codepoint symbols like "aɪ" (Alba, Jenny, VCTK) and would fail on
+ * every sentence.
+ */
+function usable(path: string): boolean {
     try {
-        if (statSync(high).size > 50 * 1024 * 1024) return high;
-    } catch { /* not downloaded yet, keep the configured voice */ }
+        if (!existsSync(path) || !existsSync(`${path}.json`)) return false;
+        if (statSync(path).size < 20 * 1024 * 1024) return false;
+        const model = JSON.parse(readFileSync(`${path}.json`, "utf8")) as { phoneme_id_map?: Record<string, unknown> };
+        return Object.keys(model.phoneme_id_map ?? {}).every((symbol) => [...symbol].length === 1);
+    } catch {
+        return false;
+    }
+}
+
+export function ttsVoice(cfg: Config): string {
+    // NEC_VOICE overrides for one run: "nec say 'hi'" with another voice, no config edit.
+    const override = process.env.NEC_VOICE;
+    if (override) {
+        const p = override.includes("/") ? override : join(VOICES_DIR, override.endsWith(".onnx") ? override : `${override}.onnx`);
+        if (usable(p)) return p;
+    }
+    if (usable(cfg.tts.voice)) return cfg.tts.voice;
+    for (const voice of LEAD_VOICES) {
+        const p = join(VOICES_DIR, voice.file);
+        if (usable(p)) return p;
+    }
     return cfg.tts.voice;
+}
+
+/**
+ * Every voice on disk, for `nec voice`. `ready` says whether this Piper can speak it,
+ * so a voice that needs a newer engine is reported instead of failing silently.
+ */
+export function installedVoices(
+    cfg: Config,
+): Array<{ file: string; label: string; path: string; active: boolean; ready: boolean }> {
+    const active = ttsVoice(cfg);
+    let files: string[] = [];
+    try {
+        files = readdirSync(VOICES_DIR).filter((f) => f.endsWith(".onnx")).sort();
+    } catch {
+        return [];
+    }
+    return files
+        .map((file) => join(VOICES_DIR, file))
+        .filter((path) => {
+            try {
+                return statSync(path).size > 20 * 1024 * 1024;
+            } catch {
+                return false;
+            }
+        })
+        .map((path) => ({
+            file: path.slice(path.lastIndexOf("/") + 1),
+            label: LEAD_VOICES.find((v) => path.endsWith(`/${v.file}`))?.label ?? "custom voice",
+            path,
+            active: path === active,
+            ready: usable(path),
+        }));
 }
 
 export function ttsReady(cfg: Config): { ok: boolean; reason?: string } {
@@ -36,6 +99,78 @@ export function speakable(text: string): string {
         .slice(0, 900);
 }
 
+/**
+ * Slightly slower and with a beat between sentences: closer to a person taking their
+ * time than to a synthesiser reading a line.
+ */
+function voiceArgs(cfg: Config): string[] {
+    const args = [
+        "--model", ttsVoice(cfg),
+        "--length_scale", "1.02",
+        "--sentence_silence", "0.35",
+    ];
+    if (cfg.tts.speaker > 0) args.push("--speaker", String(cfg.tts.speaker));
+    return args;
+}
+
+/** The sample rate the current voice renders at (22 kHz for the high-quality voices). */
+function voiceRate(cfg: Config): number {
+    try {
+        const model = JSON.parse(readFileSync(`${ttsVoice(cfg)}.json`, "utf8")) as { audio?: { sample_rate?: number } };
+        if (model.audio?.sample_rate) return model.audio.sample_rate;
+    } catch { /* fall back below */ }
+    return 22050;
+}
+
+/** A player that takes raw 16-bit mono PCM on stdin. */
+function rawPlayer(rate: number): { cmd: string; args: string[] } | null {
+    if (Bun.which("aplay")) return { cmd: "aplay", args: ["-q", "-f", "S16_LE", "-r", String(rate), "-c", "1"] };
+    if (Bun.which("ffplay")) {
+        return { cmd: "ffplay", args: ["-f", "s16le", "-ar", String(rate), "-ac", "1", "-nodisp", "-autoexit", "-loglevel", "quiet", "-"] };
+    }
+    return null;
+}
+
+/**
+ * Speak while Piper is still synthesising: the first syllable is audible in a few
+ * hundred milliseconds instead of after the whole sentence has been rendered.
+ * Returns false when no streaming player is available, so the caller uses the wav.
+ */
+async function speakStream(cfg: Config, text: string): Promise<boolean> {
+    const player = rawPlayer(voiceRate(cfg));
+    if (!player) return false;
+
+    const piper = Bun.spawn([cfg.tts.binary, ...voiceArgs(cfg), "--output_raw"], {
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "ignore",
+        cwd: join(cfg.tts.binary, ".."),
+    });
+    const play = Bun.spawn([player.cmd, ...player.args], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+
+    piper.stdin.write(text);
+    await piper.stdin.end();
+
+    const reader = piper.stdout.getReader();
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            play.stdin.write(value);
+            // Flushing per chunk keeps memory flat and lets playback start at once.
+            await play.stdin.flush();
+        }
+    } catch {
+        /* the player died: fall through and judge it by its exit code */
+    }
+    try {
+        await play.stdin.end();
+    } catch { /* already closed */ }
+
+    const [playCode, piperCode] = await Promise.all([play.exited, piper.exited]);
+    return playCode === 0 && piperCode === 0;
+}
+
 /** Render text to a wav file with Piper. Returns the wav path. */
 export function synthesize(cfg: Config, text: string): string {
     const ready = ttsReady(cfg);
@@ -43,15 +178,7 @@ export function synthesize(cfg: Config, text: string): string {
     const clean = speakable(text);
     if (!clean) throw new Error("nothing to say");
     const out = join(TMP_DIR, `say-${Date.now()}.wav`);
-    // Slightly slower and with a beat between sentences: closer to a person
-    // taking their time than to a synthesiser reading a line.
-    const args = [
-        "--model", ttsVoice(cfg),
-        "--output_file", out,
-        "--length_scale", "1.04",
-        "--sentence_silence", "0.4",
-    ];
-    if (cfg.tts.speaker > 0) args.push("--speaker", String(cfg.tts.speaker));
+    const args = [...voiceArgs(cfg), "--output_file", out];
     const res = spawnSync(cfg.tts.binary, args, {
         input: clean,
         encoding: "utf8",
@@ -73,6 +200,8 @@ export async function speak(cfg: Config, text: string): Promise<void> {
         return;
     }
     try {
+        // Stream straight to the speakers; fall back to a rendered wav if that fails.
+        if (await speakStream(cfg, clean)) return;
         const wav = synthesize(cfg, clean);
         await playWav(wav, cfg);
     } catch (err) {

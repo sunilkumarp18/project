@@ -290,6 +290,42 @@ export function humanCpu(): string {
     return `${bits.join(", ")}.`;
 }
 
+export interface GpuInfo {
+    name: string;
+    totalMb: number;
+    usedMb: number;
+    utilisation: number | null;
+    driver: string;
+}
+
+/** The NVIDIA card, read from the driver's own query. No internet involved. */
+export function gpuInfo(): GpuInfo | null {
+    const out = sh("nvidia-smi", [
+        "--query-gpu=name,memory.total,memory.used,utilization.gpu,driver_version",
+        "--format=csv,noheader,nounits",
+    ]);
+    const line = out.split("\n").map((l) => l.trim()).find(Boolean);
+    if (!line) return null;
+    const [name, total, used, util, driver] = line.split(",").map((s) => s.trim());
+    if (!name) return null;
+    const utilisation = Number(util);
+    return {
+        name,
+        totalMb: Math.round(Number(total) || 0),
+        usedMb: Math.round(Number(used) || 0),
+        utilisation: Number.isFinite(utilisation) ? utilisation : null,
+        driver: driver ?? "",
+    };
+}
+
+export function humanGpu(): string | null {
+    const g = gpuInfo();
+    if (!g) return null;
+    const gigs = (mb: number) => `${(mb / 1024).toFixed(1)} gigabytes`;
+    const busy = g.utilisation === null ? "" : g.utilisation < 5 ? ", and it's idle" : `, and it's ${g.utilisation} percent busy`;
+    return `You've got the ${g.name} with ${gigs(g.totalMb)} of memory — ${gigs(g.usedMb)} in use${busy}.`;
+}
+
 export function humanBrightness(): string | null {
     const b = brightnessPercent();
     return b === null ? null : `The screen's at ${b} percent brightness.`;
@@ -306,7 +342,8 @@ export function humanMachine(): string {
 }
 
 export type InfoTopic =
-    | "all" | "battery" | "wifi" | "network" | "time" | "disk" | "memory" | "cpu" | "brightness" | "volume" | "machine";
+    | "all" | "battery" | "wifi" | "network" | "time" | "disk" | "memory" | "cpu" | "gpu"
+    | "brightness" | "volume" | "machine";
 
 /** A spoken answer per topic; "all" is the rundown, in the order people ask. */
 export function systemReport(topic: InfoTopic = "all"): { ok: boolean; text: string; topic: InfoTopic } {
@@ -327,6 +364,8 @@ export function systemReport(topic: InfoTopic = "all"): { ok: boolean; text: str
             return answer(humanMemory(), "I can't read the memory usage here.");
         case "cpu":
             return { ok: true, text: humanCpu(), topic };
+        case "gpu":
+            return answer(humanGpu(), "There's no GPU I can read on this machine.");
         case "brightness":
             return answer(humanBrightness(), "This screen doesn't report a brightness level.");
         case "volume":

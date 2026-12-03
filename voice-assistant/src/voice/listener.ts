@@ -36,11 +36,33 @@ function editDistance(a: string, b: string): number {
     return prev[b.length];
 }
 
-/** Speech recognition turns "nova" into "novo" often; allow one edit on longer words. */
+/**
+ * The consonants of a word with k/g/q folded into c, so the spellings speech
+ * recognition invents for a name collapse together: "necro", "negra", "neckro" and
+ * "inacro" all become "ncr". Vowel guesses are what whisper gets wrong most.
+ */
+function soundKey(word: string): string {
+    const letters = word.toLowerCase().replace(/[^a-z]/g, "");
+    if (letters.length < 3) return letters;
+    return letters
+        .replace(/ph/g, "f")
+        .replace(/[aeiouy]/g, "")
+        .replace(/[kgq]/g, "c")
+        .replace(/(.)\1+/g, "$1");
+}
+
+/**
+ * Did the transcription say this word? Name words are compared by sound as well as
+ * spelling, because "negra" is two edits away from "necro" and still obviously right.
+ */
 function sameWord(heard: string, wanted: string): boolean {
     if (heard === wanted) return true;
-    if (wanted.length < 4) return false;
-    return editDistance(heard, wanted) <= 1;
+    if (wanted.length < 3) return false;
+    const a = soundKey(heard);
+    const b = soundKey(wanted);
+    if (a && a === b && a.length >= 2) return true;
+    // Only an exact skeleton match: allowing a typo here turns "nuclear" into "necro".
+    return wanted.length >= 4 && editDistance(heard, wanted) <= 1;
 }
 
 /** Split "hey nova, what time is it" into a wake-word hit and the command. */
@@ -149,21 +171,27 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
             }
 
             opts.onStatus?.("thinking");
+            const brainStarted = Date.now();
             const turn = await runTurn(cfg, command, { usesVoice: true });
+            const brainMs = Date.now() - brainStarted;
             if (opts.verbose && turn.calls.length) {
                 console.log(`  ↳ ${describeCalls(turn.calls).replace(/\n/g, "\n  ↳ ")}`);
             }
             console.log(`${cfg.name} › ${turn.answer}`);
+
+            opts.onStatus?.(tts.ok ? "speaking" : "idle");
+            const voiceStarted = Date.now();
+            await speak(cfg, turn.answer);
+            const voiceMs = Date.now() - voiceStarted;
+            // Logged after speaking so the line records where the time actually went.
             logConversation({
                 heard: heard.text,
                 accepted: true,
                 command,
                 tools: turn.calls.map((c) => c.tool),
                 answer: turn.answer,
+                timing: { sttMs: heard.ms, brainMs, voiceMs },
             }, log);
-
-            opts.onStatus?.(tts.ok ? "speaking" : "idle");
-            await speak(cfg, turn.answer);
             mic.flush();
             conversationUntil = Date.now() + cfg.wake.conversationMs;
 

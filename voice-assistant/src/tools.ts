@@ -59,6 +59,18 @@ function relToHome(abs: string): string {
     return collapseHome(abs);
 }
 
+/**
+ * A folder name that reads well aloud: "your workspace", "your downloads", "your
+ * home folder". The answer is spoken, so "~/" must never reach the voice.
+ */
+function speakableFolder(dir: string): string {
+    const rel = relToHome(dir);
+    if (rel === "~") return "your home folder";
+    if (rel === "~/workspace") return "your workspace";
+    if (rel.startsWith("~/")) return `your ${rel.slice(2).replace(/-/g, " ").toLowerCase()}`;
+    return rel;
+}
+
 /** List the directory index (optionally filtered) - answers "which directories exist?". */
 export function toolListAllDirectories(cfg: Config, args: { query?: string; limit?: number }): ToolResult {
     const index: DirIndex = ensureIndex(cfg);
@@ -245,7 +257,8 @@ export function toolWriteFile(cfg: Config, args: { path: string; content: string
     const check = canWrite(target);
     if (!check.ok) {
         audit({ tool: "write_file", ok: false, detail: check.reason ?? "denied", path: relToHome(target) });
-        return { ok: false, text: `Refused: ${check.reason}` };
+        // The reason is already a spoken sentence; "Refused:" in front of it is noise.
+        return { ok: false, text: check.reason ?? "I'm not allowed to write there." };
     }
     const content = String(args.content ?? "");
     if (Buffer.byteLength(content) > 1_000_000) return { ok: false, text: "Refused: content larger than 1 MB" };
@@ -269,11 +282,15 @@ export function toolWriteFile(cfg: Config, args: { path: string; content: string
         detail: `${existed ? "updated" : "created"} ${now.size} bytes${backup ? ` (backup ${basename(backup)})` : ""}`,
         path: relToHome(target),
     });
+    const folder = speakableFolder(dirname(target));
+    const name = basename(target);
+    const what = content.trim()
+        ? existed ? `Updated ${name} in ${folder}.` : `I've written ${name} in ${folder}.`
+        : existed ? `${name} in ${folder} is empty now.` : `I've created ${name} in ${folder}.`;
     return {
         ok: true,
         path: relToHome(target),
-        text: `${existed ? "Updated" : "Created"} ${relToHome(target)}: ${now.size} bytes, ${lines} line(s).` +
-            (backup ? ` Previous version saved to ${collapseHome(backup)}.` : ""),
+        text: what + (backup ? ` The old version is saved as ${basename(backup)}.` : ""),
     };
 }
 
@@ -362,8 +379,8 @@ export function toolCreateDirectory(cfg: Config, args: { path: string }): ToolRe
     if (!args.path?.trim()) return { ok: false, text: "Refused: no folder name given" };
     if (existsSync(target)) {
         return statSync(target).isDirectory()
-            ? { ok: true, path: relToHome(target), text: `${relToHome(target)} already exists.` }
-            : { ok: false, text: `${relToHome(target)} is a file, not a folder` };
+            ? { ok: true, path: relToHome(target), text: `You already have ${basename(target)} in ${speakableFolder(dirname(target))}.` }
+            : { ok: false, text: `${basename(target)} is a file, not a folder.` };
     }
     // The folder does not exist yet, so check a file that would live inside it:
     // that is what an allowlist glob like "~/notes/**" is meant to permit.
@@ -378,7 +395,11 @@ export function toolCreateDirectory(cfg: Config, args: { path: string }): ToolRe
         return { ok: false, text: `Could not create ${relToHome(target)}: ${(err as Error).message}` };
     }
     audit({ tool: "create_directory", ok: true, detail: "created", path: relToHome(target) });
-    return { ok: true, path: relToHome(target), text: `Created folder ${relToHome(target)}.` };
+    return {
+        ok: true,
+        path: relToHome(target),
+        text: `I've created a folder called ${basename(target)} in ${speakableFolder(dirname(target))}.`,
+    };
 }
 
 /** Which applications are installed, optionally filtered. */

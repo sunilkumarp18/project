@@ -50,16 +50,21 @@ export interface ConversationEntry {
     answer?: string;
     /** Why it was ignored, when it was. */
     note?: string;
+    /** Where the seconds went: transcription, thinking, speech synthesis. */
+    timing?: { sttMs: number; brainMs: number; voiceMs: number };
 }
 
 /** One line per utterance: what was heard and what Necro did about it. */
 export function logConversation(entry: ConversationEntry, maxBytes = CONVERSATION_MAX_BYTES): void {
     if (entry.accepted) {
         const tools = entry.tools?.length ? ` tools=${entry.tools.join(",")}` : "";
+        const t = entry.timing;
+        const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+        const timings = t ? `  (heard ${seconds(t.sttMs)}, thought ${seconds(t.brainMs)}, spoke ${seconds(t.voiceMs)})` : "";
         const lines = [
             `${stamp()} HEARD  "${entry.heard}"`,
             `${stamp()} COMMAND "${entry.command ?? ""}"${tools}`,
-            `${stamp()} ANSWER "${entry.answer ?? ""}"`,
+            `${stamp()} ANSWER "${entry.answer ?? ""}"${timings}`,
         ];
         appendCapped(CONVERSATION_LOG, lines.join("\n"), maxBytes);
         return;

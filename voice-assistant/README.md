@@ -44,7 +44,9 @@ After an answer it keeps listening for about eight seconds, so you can follow up
 repeating the wake word. Anything else it hears in the room is ignored unless it starts
 with a wake word.
 
-Wake words: `hey necro`, `hi necro`, `okay necro`, `necro`, `jarvis` — edit `wake.words` in the
+Wake words: `hey necro`, `hi necro`, `okay necro`, `necro`, `jarvis`, plus the mishearings
+it actually produces (`negra`, `neckra`, `nekro`, `inacro`). Names are also compared by
+sound, so a vowel whisper gets wrong still wakes it. Edit `wake.words` in the
 config to change them.
 
 Other ways in:
@@ -81,7 +83,8 @@ tail -f ~/.local/share/voice-assistant/changes.log        # commands run against
 ```
 
 `conversation.log` gets one block per utterance: `HEARD` (the raw transcription), `COMMAND`
-with the tools that ran, and `ANSWER`. Speech that is ignored (no wake word) is logged as
+with the tools that ran, and `ANSWER` with where the seconds went (`heard 1.8s, thought 0.0s,
+spoke 2.1s`). Speech that is ignored (no wake word) is logged as
 `(ignored)` so the wake word can be tuned from real evidence.
 
 `changes.log` is written by `scripts/logged.sh`, which records a command and its output:
@@ -104,7 +107,7 @@ actually present in `~/.local/share/voice-assistant/models`:
 | --- | --- | --- |
 | Understanding free-form phrasing | `qwen2.5-3b-instruct-q4_k_m.gguf` (2.0 GB) | `qwen2.5-1.5b-instruct` (1.1 GB) |
 | Speech to text | `ggml-small.en.bin` (466 MB) | `ggml-base.en.bin` (142 MB) |
-| Speech output | Piper `en_US-lessac-high` (22 kHz) | `en_US-lessac-medium` |
+| Speech output | Piper `en_GB-cori-high` (British female, 22 kHz) | `en_US-lessac-high` |
 
 A half-downloaded model is ignored (each file has a minimum size), so the assistant keeps
 working while a download is in progress. `nec model` shows what is installed and what is in
@@ -122,7 +125,14 @@ wake-word acknowledgements vary ("Yes?", "Mm-hm?", "I'm listening.", "Go ahead."
 ```bash
 scripts/fetch-models.sh        # resumable: 3B brain + small.en speech model
 nec model                      # what is installed vs in use
+nec voice                      # installed voices; `nec voice cori` switches
 ```
+
+The voice is a British female one (Cori), at 22 kHz, with slightly slower pacing and a beat
+between sentences. `NEC_VOICE=lessac nec say "hello"` speaks one line in another installed
+voice without changing the settings. Voices whose phoneme map uses multi-codepoint symbols
+(Alba the Scottish voice, Jenny, VCTK) need a newer Piper than the bundled 2023 build, so
+they are skipped rather than half-working.
 
 Only clear requests need the language model at all: opening apps and files, machine facts
 (wifi, battery, clock, disk, brightness, volume), timers, volume and file work are handled
@@ -151,7 +161,8 @@ Reads and writes are separate, and neither is implied by the other.
   keyrings, browser profiles, `.env*`, private keys and shell history. Those paths are
   refused even if you try to authorise them.
 * **Writes** are refused unless the exact file (or a folder ending in `/`) is on the write
-  allowlist. The allowlist starts **empty**.
+  allowlist. It starts with one entry, `~/workspace/**`, so "create a file in workspace"
+  works out of the box; everything else has to be added.
 * The assistant **cannot widen its own permissions**: nothing in the model or the tools
   edits the policy. Only these commands do:
 

@@ -46,6 +46,10 @@ export function transcribeWav(cfg: Config, wavPath: string): Transcription {
         "-f", wavPath,
         "-l", cfg.stt.language || "en",
         "-t", String(cfg.stt.threads || 4),
+        // Greedy decoding instead of the default 5-wide beam search: on this laptop it
+        // answers the same for short commands and takes about half the time.
+        "-bs", "1",
+        "-bo", "1",
         "-nt",   // no timestamps
         "-np",   // no progress/prints
     ], { encoding: "utf8", timeout: 120000, maxBuffer: 8 * 1024 * 1024 });

@@ -139,11 +139,14 @@ export function canWrite(p: string, policy = getPolicy()): { ok: boolean; reason
     if (isDenied(abs, policy)) return { ok: false, reason: `${collapseHome(abs)} is on the protected list and can never be written` };
     const allow = policy.writeAllow ?? [];
     if (!allow.some((entry) => matchesWriteEntry(abs, entry))) {
+        // Authorising the folder is what the user actually wants; naming the file
+        // would only ever allow that one file.
+        const folder = collapseHome(dirname(abs));
         return {
             ok: false,
             reason:
-                `writing ${collapseHome(abs)} is not authorised. ` +
-                `Ask the user to run: nec policy allow-write ${collapseHome(abs)}`,
+                `I'm not allowed to write ${collapseHome(abs)} yet. ` +
+                `Say "nec policy allow-write ${folder}" and I can.`,
         };
     }
     if (existsSync(abs)) {

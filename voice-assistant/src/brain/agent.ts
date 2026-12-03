@@ -1,5 +1,5 @@
 import { chatOnce, resolveBackend, type Backend, type Msg } from "./llm.ts";
-import { parseCommand, summarize } from "./rules.ts";
+import { parseCommand, summarize, noteFile } from "./rules.ts";
 import { TOOL_SPEC, runTool } from "../tools.ts";
 import { HOME, collapseHome } from "../paths.ts";
 import type { Config } from "../config.ts";
@@ -71,7 +71,7 @@ function systemPrompt(cfg: Config): string {
         "- Anything about this machine (wifi, battery, time, disk, memory, cpu, brightness, volume, installed apps) REQUIRES system_status or list_apps; never guess those values.",
         "- Only paths that exist are valid. If a tool reports that a path does not exist, retry with a path you found with find_files or list_all_directories.",
         "- You may read anywhere in the home folder except protected credential paths.",
-        "- Writing only works for authorised paths; if refused, say so in one sentence and mention `nec policy allow-write <path>`.",
+        "- Writing only works for authorised paths, and ~/workspace is one. Anywhere else, say in one sentence that you are not allowed there yet.",
         `- Today is ${today}.`,
         "- If the request is too vague to act on, answer with one short clarifying question.",
     ].join("\n");
@@ -119,6 +119,8 @@ export async function runTurn(
         const result = runTool(cfg, tool, args);
         calls.push({ tool, ok: result.ok, detail: result.text.split("\n")[0].slice(0, 160) });
         last = { tool, result };
+        // "rewrite it" and "what does it say" point at the file just used.
+        if (result.ok && result.path && (tool === "read_file" || tool === "write_file")) noteFile(result.path);
         if (result.ok) done.set(tool, result);
         return result;
     };

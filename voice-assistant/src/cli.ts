@@ -17,7 +17,7 @@ import {
 } from "./brain/server.ts";
 import { MicStream, recordUtterance, detectPlayer, micAvailable } from "./voice/audio.ts";
 import { transcribePcm, sttReady, whisperModel } from "./voice/stt.ts";
-import { speak, ttsReady } from "./voice/tts.ts";
+import { speak, ttsReady, ttsVoice, installedVoices } from "./voice/tts.ts";
 import { runVoiceLoop, extractWake } from "./voice/listener.ts";
 import {
     daemonStatus, startDaemon, stopDaemon, enableService, disableService, serviceInstalled, DAEMON_LOG,
@@ -34,6 +34,7 @@ function usage(): void {
   nec ask "question"     one request, no microphone  [--speak]
   nec chat               text conversation loop
   nec say "text"         speak out loud
+  nec voice [name]       list the installed voices, or switch to one (alba, cori, lessac)
   nec daemon start|stop|status|enable|disable   background service
   nec test-mic           record a few seconds and show what was heard (microphone check)
   nec logs               paths of the conversation and change logs
@@ -223,6 +224,37 @@ function policyCommand(cfg: Config, args: string[]): void {
     }
 }
 
+function voiceCommand(cfg: Config, args: string[]): void {
+    const voices = installedVoices(cfg);
+    const want = args.join(" ").trim().toLowerCase();
+    if (!want) {
+        if (!voices.length) {
+            console.log("no voices installed — run: nec setup");
+            return;
+        }
+        for (const voice of voices) {
+            const note = voice.ready ? "" : "   (needs a newer Piper — not usable)";
+            console.log(`  ${voice.active ? "*" : " "} ${voice.file.padEnd(26)} ${voice.label}${note}`);
+        }
+        console.log("\nswitch with: nec voice cori");
+        return;
+    }
+    const hit = voices.find((v) => v.file.toLowerCase().includes(want) || v.label.toLowerCase().includes(want));
+    if (!hit) {
+        console.error(`! no installed voice matches "${want}"`);
+        for (const voice of voices) console.error(`  ${voice.file} — ${voice.label}`);
+        process.exit(1);
+    }
+    if (!hit.ready) {
+        console.error(`! ${hit.label} needs a newer Piper than the bundled 2023 build, so it would be silent.`);
+        console.error("  nec voice cori    # the British voice that works today");
+        process.exit(1);
+    }
+    cfg.tts.voice = hit.path;
+    saveConfig(cfg);
+    console.log(`voice: ${hit.label}  (${hit.file})`);
+}
+
 async function doctor(cfg: Config): Promise<void> {
     const line = (ok: boolean | string, label: string, detail = "") =>
         console.log(`  ${ok === true ? "✓" : ok === "warn" ? "!" : "✗"} ${label}${detail ? ` — ${detail}` : ""}`);
@@ -232,7 +264,7 @@ async function doctor(cfg: Config): Promise<void> {
     const stt = sttReady(cfg);
     line(stt.ok, "speech to text", stt.ok ? cfg.stt.binary : stt.reason);
     const tts = ttsReady(cfg);
-    line(tts.ok, "text to speech", tts.ok ? cfg.tts.voice : tts.reason);
+    line(tts.ok, "text to speech", tts.ok ? ttsVoice(cfg) : tts.reason);
     line(detectPlayer() !== "none", "audio player", detectPlayer());
     line(micAvailable(), "microphone", "arecord + capture device");
     line(cfg.wake.enabled, "wake word", cfg.wake.words.join(", "));
@@ -295,7 +327,6 @@ async function main(): Promise<void> {
 
     switch (cmd) {
         case "listen":
-        case "voice":
             await voiceMode(cfg, { verbose: true, daemon: false });
             return;
         case "__daemon":
@@ -321,6 +352,9 @@ async function main(): Promise<void> {
             await speak(cfg, text);
             return;
         }
+        case "voice":
+            voiceCommand(cfg, args);
+            return;
         case "index": {
             const built = buildIndex(cfg);
             console.log(`Saved ${INDEX_FILE} (${built.count} directories, roots: ${built.roots.join(", ")})`);
