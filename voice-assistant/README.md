@@ -29,7 +29,7 @@ Requires Bun, gcc/make, and `arecord` (alsa-utils). Everything else is downloade
 `~/.local/share/voice-assistant`:
 
 ```bash
-cd ~/necro/voice-assistant
+cd ~/necro/voice-assistant/voice-assistant
 ./scripts/setup.sh          # or: nec setup
 ./bin/nec index             # build the directory index
 ./bin/nec doctor            # check speech, model and policy
@@ -38,7 +38,7 @@ cd ~/necro/voice-assistant
 Add `nec` to your PATH if you want to call it from anywhere:
 
 ```bash
-ln -sf ~/necro/voice-assistant/bin/nec ~/.local/bin/nec
+ln -sf ~/necro/voice-assistant/voice-assistant/bin/nec ~/.local/bin/nec
 ```
 
 ## Use
