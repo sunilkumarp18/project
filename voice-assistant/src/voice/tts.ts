@@ -12,7 +12,7 @@ import type { Config } from "../config.ts";
  */
 export const LEAD_VOICES: Array<{ file: string; label: string }> = [
     { file: "en_GB-alba-medium.onnx", label: "Alba — Scottish female" },
-    { file: "en_GB-jenny_dioco-medium.onnx", label: "Jenny — British female, clearest in tests" },
+    { file: "en_GB-jenny_dioco-medium.onnx", label: "Jenny — British female, clear" },
     { file: "en_GB-cori-high.onnx", label: "Cori — British female, warm" },
     { file: "en_US-lessac-high.onnx", label: "Lessac — American female" },
     { file: "en_US-lessac-medium.onnx", label: "Lessac — American female (medium)" },
@@ -137,6 +137,26 @@ export function installedVoices(
             active: path === active,
             ready: usable(path),
         }));
+}
+
+/**
+ * Prove the voice actually renders, not just that a file exists: a wrapper whose
+ * Python package rotted would otherwise look healthy. Falls back the way speech does.
+ */
+export function ttsProbe(cfg: Config): { ok: boolean; engine: "piper1" | "piper"; reason?: string } {
+    const first = ttsEngine(cfg);
+    try {
+        synthesize(cfg, "System check.");
+        return { ok: true, engine: first };
+    } catch (err) {
+        if (first === "piper1") {
+            try {
+                synthesize(cfg, "System check.", "piper");
+                return { ok: true, engine: "piper", reason: (err as Error).message };
+            } catch { /* report the first failure below */ }
+        }
+        return { ok: false, engine: first, reason: (err as Error).message };
+    }
 }
 
 export function ttsReady(cfg: Config): { ok: boolean; reason?: string } {

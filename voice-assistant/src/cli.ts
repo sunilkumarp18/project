@@ -17,7 +17,7 @@ import {
 } from "./brain/server.ts";
 import { MicStream, recordUtterance, detectPlayer, micAvailable } from "./voice/audio.ts";
 import { transcribePcm, sttReady, whisperModel } from "./voice/stt.ts";
-import { speak, ttsReady, ttsVoice, ttsEngine, installedVoices } from "./voice/tts.ts";
+import { speak, ttsReady, ttsProbe, ttsVoice, installedVoices } from "./voice/tts.ts";
 import { runVoiceLoop, extractWake } from "./voice/listener.ts";
 import { learnDaily, learnIfDue, memoryReport, rememberFact } from "./memory.ts";
 import {
@@ -231,7 +231,9 @@ function policyCommand(cfg: Config, args: string[]): void {
 
 async function voiceCommand(cfg: Config, args: string[]): Promise<void> {
     const voices = installedVoices(cfg);
-    const want = args.join(" ").trim().toLowerCase();
+    // --quiet keeps the command scriptable: save the choice, play nothing.
+    const quiet = args.some((arg) => arg === "--quiet" || arg === "--no-preview");
+    const want = args.filter((arg) => !arg.startsWith("--")).join(" ").trim().toLowerCase();
     if (!want) {
         if (!voices.length) {
             console.log("no voices installed — run: nec setup");
@@ -260,10 +262,25 @@ async function voiceCommand(cfg: Config, args: string[]): Promise<void> {
     cfg.tts.speaker = 0;
     saveConfig(cfg);
     console.log(`voice: ${hit.label}  (${hit.file})`);
-    // Hear it immediately, and on a sentence with a name and punctuation rather than
-    // a flat "hello". This is the only honest way to judge a voice.
-    const name = hit.label.split(" — ")[0];
-    await speak(cfg, `Hello Sunil. This is Necro. I'm speaking with the ${name} voice now. Is this clearer?`);
+    // The always-listening service holds its own config object, so a saved choice only
+    // reaches it on a restart. Do that here, or the preview and the assistant disagree.
+    const status = daemonStatus();
+    if (status.running) {
+        if (serviceInstalled() && Bun.which("systemctl")) {
+            const restarted = Bun.spawnSync(["systemctl", "--user", "restart", "nec.service"], { stdout: "ignore", stderr: "ignore" });
+            console.log(restarted.exitCode === 0 ? "  (the background service restarted with it)" : "  ! could not restart the background service");
+        } else {
+            stopDaemon();
+            const started = startDaemon(cfg);
+            console.log(started.ok ? "  (the background service restarted with it)" : `  ! ${started.detail}`);
+        }
+    }
+    // Hear it immediately, on a sentence with a name and punctuation rather than a
+    // flat "hello". This is the only honest way to judge a voice.
+    if (!quiet && process.stdout.isTTY) {
+        const name = hit.label.split(" — ")[0];
+        await speak(cfg, `Hello. This is ${cfg.name}. I'm speaking with the ${name} voice now. Is this clearer?`);
+    }
 }
 
 function memoryCommand(cfg: Config, args: string[]): void {
@@ -295,7 +312,18 @@ async function doctor(cfg: Config): Promise<void> {
     const stt = sttReady(cfg);
     line(stt.ok, "speech to text", stt.ok ? cfg.stt.binary : stt.reason);
     const tts = ttsReady(cfg);
-    line(tts.ok, "text to speech", tts.ok ? `${ttsVoice(cfg)} (${ttsEngine(cfg) === "piper1" ? "current engine" : "2023 engine"})` : tts.reason);
+    if (!tts.ok) {
+        line(false, "text to speech", tts.reason);
+    } else {
+        const probe = ttsProbe(cfg);
+        line(
+            probe.ok,
+            "text to speech",
+            probe.ok
+                ? `${ttsVoice(cfg)} (${probe.engine === "piper1" ? "current engine" : "2023 fallback"})`
+                : probe.reason ?? "could not render a test sentence",
+        );
+    }
     line(detectPlayer() !== "none", "audio player", detectPlayer());
     line(micAvailable(), "microphone", "arecord + capture device");
     line(cfg.wake.enabled, "wake word", cfg.wake.words.join(", "));

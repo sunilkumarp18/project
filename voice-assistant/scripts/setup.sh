@@ -7,10 +7,10 @@ set -euo pipefail
 RT="${VOICE_ASSISTANT_HOME:-$HOME/.local/share/voice-assistant}"
 WHISPER_MODEL="${WHISPER_MODEL:-ggml-small.en.bin}"
 WHISPER_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$WHISPER_MODEL"
-# The clear British female lead, 22 kHz. `VOICE_NAME=en_GB-cori-high VOICE_PATH=en/en_GB/cori/high`
-# (or alba: en/en_GB/alba/medium) installs a different one.
-VOICE_NAME="${VOICE_NAME:-en_GB-jenny_dioco-medium}"
-VOICE_PATH="${VOICE_PATH:-en/en_GB/jenny_dioco/medium}"
+# The Scottish female lead, 22 kHz. `VOICE_NAME=en_GB-jenny_dioco-medium
+# VOICE_PATH=en/en_GB/jenny_dioco/medium` installs the English Jenny instead.
+VOICE_NAME="${VOICE_NAME:-en_GB-alba-medium}"
+VOICE_PATH="${VOICE_PATH:-en/en_GB/alba/medium}"
 PIPER_URL="https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz"
 LLM_MODEL="${LLM_MODEL:-qwen2.5-1.5b-instruct-q4_k_m.gguf}"
 LLM_URL="https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/$LLM_MODEL"

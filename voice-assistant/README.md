@@ -150,7 +150,7 @@ nec voice                      # installed voices; `nec voice cori` / `alba` swi
 
 The lead voice is Alba (`en_GB-alba-medium`): a Scottish female at 22 kHz, spoken a touch
 slower than natural with a small beat between sentences. `nec voice jenny` switches to the
-English Jenny (the clearest of the installed voices in a speech-recognition test), `cori`
+English Jenny (the clearest in a speech-recognition test), `cori`
 to the warmer Cori, and `lessac` to the American voice. Every switch speaks a sample line
 straight away, so you can hear the voice before settling on it;
 `NEC_VOICE=jenny nec say "hello"` speaks one line in another voice without changing the
@@ -169,8 +169,8 @@ Jenny and Alba ship a phoneme map with multi-codepoint symbols (`aɪ`, `aʊ`), w
 the 2023 Piper binary cannot read: it strips those keys, and the vowels lose their shape.
 `nec setup` therefore also installs the current Piper (a local Python package of about
 200 MB, used through the `piper1` wrapper), which reads the map as written. On a
-speech-recognition round trip of ten sentences, Jenny on the current engine made about 9%
-word errors against 13–14% for the other installed voices on the 2023 engine. If
+speech-recognition round trip of ten sentences, Jenny on the current engine made 8–9%
+word errors, Lessac about 9%, and Alba and Cori about 13%. If
 python3/pip are unavailable, Necro falls back to the 2023 binary and the stripped config
 automatically (`tts.engine: "piper"` forces it); if the wrapper itself fails at runtime,
 the 2023 binary is tried before anything is left unspoken.
