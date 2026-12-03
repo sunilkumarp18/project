@@ -1,3 +1,4 @@
+import { readdirSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -28,6 +29,22 @@ export const CHANGES_LOG = join(DATA_DIR, "changes.log");
 
 export const WHISPER_BIN = join(BIN_DIR, "whisper-cli");
 export const PIPER_BIN = join(VOICES_DIR, "..", "piper", "piper");
+
+/**
+ * Remove old audio leftovers. Rendered answers and recordings used to stay in tmp
+ * forever; each is deleted after use now, and this clears anything a crash left.
+ */
+export function sweepTmp(maxAgeMs = 60 * 60 * 1000): void {
+    try {
+        for (const name of readdirSync(TMP_DIR)) {
+            if (!/^(?:say|utt|rec)-/.test(name)) continue;
+            const path = join(TMP_DIR, name);
+            try {
+                if (Date.now() - statSync(path).mtimeMs > maxAgeMs) unlinkSync(path);
+            } catch { /* raced with another process */ }
+        }
+    } catch { /* no tmp folder yet */ }
+}
 
 /** Expand a leading ~ (or ~/path) to the home directory. */
 export function expandHome(p: string): string {

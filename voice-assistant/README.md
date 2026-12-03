@@ -146,15 +146,17 @@ wake-word acknowledgements vary ("Yes?", "Mm-hm?", "I'm listening.", "Go ahead."
 scripts/fetch-models.sh        # resumable: 3B brain + small.en speech model
 nec model                      # what is installed vs in use
 nec voice                      # installed voices; `nec voice cori` / `alba` switches
+nec voice alba --quiet         # switch without the spoken sample (for scripts)
 ```
 
 The lead voice is Alba (`en_GB-alba-medium`): a Scottish female at 22 kHz, spoken a touch
 slower than natural with a small beat between sentences. `nec voice jenny` switches to the
-English Jenny (the clearest in a speech-recognition test), `cori`
-to the warmer Cori, and `lessac` to the American voice. Every switch speaks a sample line
-straight away, so you can hear the voice before settling on it;
-`NEC_VOICE=jenny nec say "hello"` speaks one line in another voice without changing the
-settings.
+English Jenny (the clearest in a speech-recognition test), `cori` to the warmer Cori, and
+`lessac` to the American voice. Alba is the lead as a deliberate change of speaker; if
+measured clarity matters most, `nec voice jenny` is the best-scoring voice. Every switch
+speaks a sample line straight away (unless `--quiet`, or the output is not a terminal), so
+you can hear the choice before settling on it; `NEC_VOICE=jenny nec say "hello"` speaks
+one line in another voice without changing the settings.
 
 Names are what voices mangle most, so only the spoken copy is rewritten: `nec-chain-test.md`
 is said as "neck chain test dot markdown", `voice_assistant` as "voice assistant", and
@@ -170,10 +172,10 @@ the 2023 Piper binary cannot read: it strips those keys, and the vowels lose the
 `nec setup` therefore also installs the current Piper (a local Python package of about
 200 MB, used through the `piper1` wrapper), which reads the map as written. On a
 speech-recognition round trip of ten sentences, Jenny on the current engine made 8–9%
-word errors, Lessac about 9%, and Alba and Cori about 13%. If
-python3/pip are unavailable, Necro falls back to the 2023 binary and the stripped config
-automatically (`tts.engine: "piper"` forces it); if the wrapper itself fails at runtime,
-the 2023 binary is tried before anything is left unspoken.
+word errors, Lessac about 9%, and Alba and Cori about 13%. If python3/pip are unavailable,
+Necro falls back to the 2023 binary and the stripped config automatically
+(`tts.engine: "piper"` forces it); if the wrapper itself fails at runtime, the 2023 binary
+is tried before anything is left unspoken.
 
 Only clear requests need the language model at all: opening apps and files, machine facts
 (wifi, battery, clock, disk, brightness, volume), timers, volume and file work are handled

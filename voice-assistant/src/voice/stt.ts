@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pcmToWav } from "./audio.ts";
 import { TMP_DIR } from "../paths.ts";
@@ -36,7 +36,12 @@ export function transcribePcm(cfg: Config, pcm: Buffer): Transcription {
     if (!ready.ok) throw new Error(ready.reason);
     const wavPath = `${TMP_DIR}/utt-${Date.now()}.wav`;
     Bun.write(wavPath, pcmToWav(pcm));
-    return transcribeWav(cfg, wavPath);
+    try {
+        return transcribeWav(cfg, wavPath);
+    } finally {
+        // One wav per utterance would otherwise pile up by the hundred.
+        try { unlinkSync(wavPath); } catch { /* already gone */ }
+    }
 }
 
 export function transcribeWav(cfg: Config, wavPath: string): Transcription {

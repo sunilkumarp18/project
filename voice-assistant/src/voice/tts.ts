@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { TMP_DIR, VOICES_DIR } from "../paths.ts";
 import { playWav } from "./audio.ts";
@@ -140,22 +140,34 @@ export function installedVoices(
 }
 
 /**
- * Prove the voice actually renders, not just that a file exists: a wrapper whose
- * Python package rotted would otherwise look healthy. Falls back the way speech does.
+ * Render text, trying the current engine and then the 2023 binary beside it. Speech
+ * and the doctor probe both use this, so a rotten wrapper fails the same way twice.
  */
-export function ttsProbe(cfg: Config): { ok: boolean; engine: "piper1" | "piper"; reason?: string } {
+export function synthesizeWithFallback(cfg: Config, text: string): { wav: string; engine: "piper1" | "piper" } {
     const first = ttsEngine(cfg);
     try {
-        synthesize(cfg, "System check.");
-        return { ok: true, engine: first };
+        return { wav: synthesize(cfg, text, first), engine: first };
     } catch (err) {
-        if (first === "piper1") {
-            try {
-                synthesize(cfg, "System check.", "piper");
-                return { ok: true, engine: "piper", reason: (err as Error).message };
-            } catch { /* report the first failure below */ }
-        }
-        return { ok: false, engine: first, reason: (err as Error).message };
+        if (first === "piper1") return { wav: synthesize(cfg, text, "piper"), engine: "piper" };
+        throw err;
+    }
+}
+
+/**
+ * Prove the voice actually renders, not just that a file exists: a wrapper whose
+ * Python package rotted would otherwise look healthy.
+ */
+export function ttsProbe(
+    cfg: Config,
+): { ok: boolean; engine: "piper1" | "piper"; voice: string; reason?: string } {
+    const voice = ttsVoice(cfg);
+    try {
+        const rendered = synthesizeWithFallback(cfg, "System check.");
+        // A probe must not leave 100 KB behind on every doctor run.
+        try { unlinkSync(rendered.wav); } catch { /* already gone */ }
+        return { ok: true, engine: rendered.engine, voice };
+    } catch (err) {
+        return { ok: false, engine: ttsEngine(cfg), voice, reason: (err as Error).message };
     }
 }
 
@@ -326,19 +338,14 @@ export async function speak(cfg: Config, text: string): Promise<void> {
     try {
         // Stream straight to the speakers; fall back to a rendered wav if that fails.
         if (await speakStream(cfg, clean)) return;
-        const wav = synthesize(cfg, clean);
-        await playWav(wav, cfg);
-    } catch (err) {
-        // The wrapper can exist and still fail (python removed, package damaged). The
-        // 2023 binary is beside it, so try that with the stripped config before going
-        // silent and printing the answer.
-        if (ttsEngine(cfg) === "piper1") {
-            try {
-                const wav = synthesize(cfg, clean, "piper");
-                await playWav(wav, cfg);
-                return;
-            } catch { /* fall through to text */ }
+        const { wav } = synthesizeWithFallback(cfg, clean);
+        try {
+            await playWav(wav, cfg);
+        } finally {
+            // The answer has been heard; do not keep every rendered line in tmp.
+            try { unlinkSync(wav); } catch { /* already removed */ }
         }
+    } catch (err) {
         console.error(`! voice output unavailable: ${(err as Error).message}`);
         console.log(`${cfg.name}: ${clean}`);
     }

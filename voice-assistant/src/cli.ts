@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, statSync } from "node:fs";
 import { stdin, stdout } from "node:process";
 import { join } from "node:path";
 import { loadConfig, saveConfig, configPath, type Config } from "./config.ts";
-import { HOME, RUNTIME_DIR, INDEX_FILE, AUDIT_FILE, CONVERSATION_LOG, CHANGES_LOG, MODELS_DIR } from "./paths.ts";
+import { HOME, RUNTIME_DIR, INDEX_FILE, AUDIT_FILE, CONVERSATION_LOG, CHANGES_LOG, MODELS_DIR, sweepTmp } from "./paths.ts";
 import { systemReport, type InfoTopic } from "./systeminfo.ts";
 import { loadApps, searchApps } from "./apps.ts";
 import { describePolicy, allowRead, allowWrite, revokeRead, revokeWrite, setPolicy } from "./policy.ts";
@@ -35,7 +35,7 @@ function usage(): void {
   nec ask "question"     one request, no microphone  [--speak]
   nec chat               text conversation loop
   nec say "text"         speak out loud
-  nec voice [name]       list the voices, or switch and hear a sample (alba, jenny, cori, lessac)
+  nec voice [name] [--quiet]   list the voices, or switch and hear a sample (alba, jenny, cori)
   nec memory [learn|note "text"]   what Necro has learned on its own; learn runs a full look-around now
   nec daemon start|stop|status|enable|disable   background service
   nec test-mic           record a few seconds and show what was heard (microphone check)
@@ -76,6 +76,8 @@ function teeDaemonLog(logPath: string): void {
 function load(): Config {
     const cfg = loadConfig();
     setPolicy(cfg.policy);
+    // Clear audio a crash left behind; normal renders delete themselves.
+    sweepTmp();
     return cfg;
 }
 
@@ -263,24 +265,27 @@ async function voiceCommand(cfg: Config, args: string[]): Promise<void> {
     saveConfig(cfg);
     console.log(`voice: ${hit.label}  (${hit.file})`);
     // The always-listening service holds its own config object, so a saved choice only
-    // reaches it on a restart. Do that here, or the preview and the assistant disagree.
-    const status = daemonStatus();
-    if (status.running) {
-        if (serviceInstalled() && Bun.which("systemctl")) {
-            const restarted = Bun.spawnSync(["systemctl", "--user", "restart", "nec.service"], { stdout: "ignore", stderr: "ignore" });
-            console.log(restarted.exitCode === 0 ? "  (the background service restarted with it)" : "  ! could not restart the background service");
-        } else {
-            stopDaemon();
-            const started = startDaemon(cfg);
-            console.log(started.ok ? "  (the background service restarted with it)" : `  ! ${started.detail}`);
-        }
-    }
+    // reaches it on a restart.
+    const note = restartServiceIfRunning(cfg);
+    if (note) console.log(`  (${note})`);
     // Hear it immediately, on a sentence with a name and punctuation rather than a
     // flat "hello". This is the only honest way to judge a voice.
     if (!quiet && process.stdout.isTTY) {
         const name = hit.label.split(" — ")[0];
         await speak(cfg, `Hello. This is ${cfg.name}. I'm speaking with the ${name} voice now. Is this clearer?`);
     }
+}
+
+/** Make the saved voice reach the always-listening loop, which loads its own config. */
+function restartServiceIfRunning(cfg: Config): string | null {
+    if (!daemonStatus().running) return null;
+    if (serviceInstalled() && Bun.which("systemctl")) {
+        const restarted = Bun.spawnSync(["systemctl", "--user", "restart", "nec.service"], { stdout: "ignore", stderr: "ignore" });
+        return restarted.exitCode === 0 ? "background service restarted; any open conversation ended" : "could not restart the background service";
+    }
+    stopDaemon();
+    const started = startDaemon(cfg);
+    return started.ok ? "background service restarted; any open conversation ended" : started.detail;
 }
 
 function memoryCommand(cfg: Config, args: string[]): void {
@@ -320,7 +325,7 @@ async function doctor(cfg: Config): Promise<void> {
             probe.ok,
             "text to speech",
             probe.ok
-                ? `${ttsVoice(cfg)} (${probe.engine === "piper1" ? "current engine" : "2023 fallback"})`
+                ? `${probe.voice} (${probe.engine === "piper1" ? "current engine" : "2023 fallback"})`
                 : probe.reason ?? "could not render a test sentence",
         );
     }
