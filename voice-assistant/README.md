@@ -1,60 +1,80 @@
-# nec — local AI voice assistant
+# nec — a local voice assistant for the laptop
 
-A voice assistant that runs entirely on this laptop: it knows the directories on the
-machine, finds files by name or content, reads files, and writes **only** the files you
-explicitly authorise. Speech recognition, speech synthesis and the language model are all
-local — no audio and no file contents leave the machine.
+An always-listening assistant in the spirit of Siri, Bixby and Jarvis, running entirely on
+this machine: it hears you, answers out loud, opens apps, controls sound, sets timers,
+reports on the laptop, and finds, reads and writes the files you authorise.
+
+Speech recognition, speech synthesis and the language model are all local — no audio and no
+file contents leave the computer.
 
 ```
-you  › find files named invoice
-       ↳ ✓ find_files — Found 2 match(es) under ~:
-Nova › I found ~/Documents/invoice-2026-03.pdf, ~/Downloads/invoice-2025-11.pdf.
+you  › hey nova, how is my laptop doing
+Nova › System: battery 100 percent (full), load 0.83, memory 43 percent used.
 ```
 
-## What it does
+## How you use it
 
-| Capability | How |
+```bash
+nec                  # start the always-listening assistant (Ctrl+C to stop)
+```
+
+Say a wake word, then your request in one breath:
+
+| You say | What happens |
 | --- | --- |
-| Knows every directory | Indexes the home folder (depth 4, caches skipped); `list_all_directories` searches it |
-| Finds files | `find_files` walks a subtree matching a name or glob |
-| Searches contents | `search_text` greps text files (ripgrep when installed) |
-| Reads files | `read_file`, inside the configured read roots |
-| Writes files | `write_file`, only for paths on the write allowlist, atomic write + `.bak` |
-| Talks and listens | whisper.cpp (STT) + Piper (TTS), both offline |
-| Thinks | llama.cpp running a small Qwen model locally; optional cloud keys or a rule parser |
+| "hey nova, how is my laptop doing" | battery, memory, load, temperature, uptime |
+| "nova, open my browser" / "open youtube.com" | launches the app, or the page in the browser |
+| "nova, turn it down a bit" / "set the volume to 40" | changes the system volume |
+| "nova, mute" | mutes sound |
+| "nova, remind me in ten minutes" | speaks a reminder when the time is up |
+| "nova, lock the screen" | locks the session |
+| "nova, find files named invoice" | searches the file system |
+| "nova, read the readme in voice assistant" | reads a file (inside the read roots) |
+| "nova, write buy milk to notes/todo.md" | writes, if that file is authorised |
+| "nova, how many directories do you know" | the directory index |
+
+After an answer it keeps listening for about eight seconds, so you can follow up without
+repeating the wake word. Anything else it hears in the room is ignored unless it starts
+with a wake word.
+
+Wake words: `hey nova`, `hi nova`, `okay nova`, `nova`, `jarvis` — edit `wake.words` in the
+config to change them.
+
+Other ways in:
+
+```bash
+nec push                       # press-to-talk: one request, no wake word
+nec ask "how is my laptop doing"     # text in, text out
+nec ask "read my todo" --speak       # text in, spoken answer
+nec chat                       # text conversation with memory
+nec say "build finished"       # just speak
+```
+
+## Always available (background service)
+
+```bash
+nec daemon start      # run in the background now (log: ~/.local/share/voice-assistant/daemon.log)
+nec daemon status
+nec daemon stop
+nec daemon enable     # install a systemd user unit and start it at every login
+nec daemon disable    # remove the unit
+```
+
+The service keeps one microphone stream open and handles wake words; `nec daemon enable`
+is what makes it behave like Siri — always there, no terminal.
 
 ## Install
 
-Requires Bun, gcc/make, and `arecord` (alsa-utils). Everything else is downloaded into
-`~/.local/share/voice-assistant`:
+Requires Bun, gcc/make, `arecord` (alsa-utils) and PipeWire (`wpctl`) for volume.
 
 ```bash
 cd ~/necro/voice-assistant/voice-assistant
-./scripts/setup.sh          # or: nec setup
+./scripts/setup.sh          # downloads whisper.cpp model, Piper voice and the local LLM
 ./bin/nec index             # build the directory index
-./bin/nec doctor            # check speech, model and policy
+./bin/nec doctor            # check speech, model, microphone, daemon and policy
 ```
 
-Add `nec` to your PATH if you want to call it from anywhere:
-
-```bash
-ln -sf ~/necro/voice-assistant/voice-assistant/bin/nec ~/.local/bin/nec
-```
-
-## Use
-
-```bash
-nec                       # voice conversation loop (speak, it answers out loud)
-nec ask "where are my notes?"     # one text request
-nec ask "read notes/todo.md" --speak
-nec chat                  # text conversation
-nec say "the build finished"
-nec index                 # refresh the directory index
-nec doctor                # environment report
-```
-
-Voice mode records until ~0.85 s of silence, transcribes with whisper.cpp, runs the
-request through the model, then answers with Piper.
+Optional: `ln -sf ~/necro/voice-assistant/voice-assistant/bin/nec ~/.local/bin/nec`.
 
 ## Permission model
 
@@ -64,30 +84,30 @@ Reads and writes are separate, and neither is implied by the other.
   deny list: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.docker`, password stores,
   keyrings, browser profiles, `.env*`, private keys and shell history. Those paths are
   refused even if you try to authorise them.
-* **Writes** are refused unless the exact file (or a folder ending in `/`) is on the
-  write allowlist. The allowlist starts **empty**.
+* **Writes** are refused unless the exact file (or a folder ending in `/`) is on the write
+  allowlist. The allowlist starts **empty**.
 * The assistant **cannot widen its own permissions**: nothing in the model or the tools
   edits the policy. Only these commands do:
 
 ```bash
 nec policy allow-write ~/notes/todo.md     # one file
 nec policy allow-write ~/notes/            # everything under a folder
-nec policy revoke-write ~/notes/todo.md
 nec policy allow-read ~/Documents          # extra read root
-nec policy                                # show the current rules
+nec policy                                 # show the current rules
 ```
 
-Every tool call is appended to `~/.local/share/voice-assistant/audit.jsonl` with a
-timestamp, tool name, path and outcome. Writes keep the previous version as `<file>.bak`.
-Relative paths resolve against `~`.
+* System actions (apps, volume, timers, lock) are allowed by design and written to
+  `~/.local/share/voice-assistant/audit.jsonl` together with every file access. Writes keep
+  the previous version as `<file>.bak`.
 
 ## Configuration
 
-`~/.config/voice-assistant/config.json` (created on first run):
+`~/.config/voice-assistant/config.json`:
 
 ```jsonc
 {
   "name": "Nova",
+  "wake": { "enabled": true, "words": ["hey nova", "nova", "jarvis"], "conversationMs": 8000, "ack": true },
   "stt": { "model": ".../ggml-base.en.bin", "language": "en", "threads": 8 },
   "tts": { "voice": ".../en_US-lessac-medium.onnx", "player": "auto", "enabled": true },
   "llm": { "provider": "auto", "baseUrl": "", "model": "qwen2.5-1.5b-instruct" },
@@ -96,52 +116,37 @@ Relative paths resolve against `~`.
 }
 ```
 
-`llm.provider`:
+`llm.provider`: `auto` (local llama.cpp/ollama first, then API keys, then the offline rule
+parser), `local`, `openai`, `anthropic`, `off`.
 
-* `auto` — a local llama.cpp/ollama server if one is running (started with `nec brain start`),
-  otherwise `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GROQ_API_KEY` if present, otherwise
-  the offline rule parser.
-* `local` — only a local server (`http://127.0.0.1:8080/v1`).
-* `openai` / `anthropic` — only that provider, key from the environment.
-* `off` — never use a model; the built-in parser handles list/find/read/write/search.
-
-Use a bigger local model by replacing the file in `~/.local/share/voice-assistant/models`
-and pointing `llm.model` at it, or by running `ollama serve` (port 11434 is auto-detected).
+If the wake word fires on room noise, raise `voice.silenceDb` (for example `-35`) or give a
+longer `wake.words` phrase. If speech is missed, lower it.
 
 ## Layout
 
 ```
-bin/nec              launcher
-src/cli.ts           commands, voice loop
-src/policy.ts        read roots, write allowlist, deny list, audit
-src/tools.ts         list/find/read/write/search tools
-src/indexer.ts       home directory index
-src/brain/           model backends, offline parser, tool loop, llama-server lifecycle
-src/voice/           microphone capture, whisper.cpp, Piper
-scripts/setup.sh     installs the runtime assets
-```
-
-## Publish to GitHub
-
-This machine has no `git` binary, so `scripts/publish.py` uses dulwich to commit and push.
-
-```bash
-# token with the "repo" scope, kept outside the repository
-python3 scripts/publish.py --repo nec-voice --create --token-file ~/.github-token
-```
-
-If you install git later, the repository is a normal git repo and `git push` works:
-
-```bash
-git remote add origin git@github.com:<you>/nec-voice.git
-git push -u origin master:main
+bin/nec                launcher (finds bun, runs src/cli.ts)
+src/cli.ts             commands, push-to-talk, ask/chat/say, doctor
+src/voice/listener.ts  wake word, conversation window, voice loop
+src/voice/audio.ts     continuous microphone stream and voice activity detection
+src/voice/stt.ts       whisper.cpp transcription
+src/voice/tts.ts       Piper speech
+src/brain/agent.ts     tool-calling loop and prompt
+src/brain/rules.ts     offline intent parser for common phrases
+src/brain/llm.ts       llama.cpp / OpenAI / Anthropic backends
+src/brain/server.ts    local model lifecycle
+src/actions.ts         apps, URLs, volume, timers, status, lock, notifications
+src/tools.ts           file tools and the action registry
+src/policy.ts          read roots, write allowlist, deny list, audit log
+src/indexer.ts         home directory index
+src/daemon.ts          background service and systemd unit
+scripts/setup.sh       downloads the runtime assets
 ```
 
 ## Notes
 
-* Everything under `~/.local/share/voice-assistant` and `~/.config/voice-assistant` is
-  runtime state, not part of this repository.
-* No microphone or speech data is stored beyond the temporary wav in
-  `~/.local/share/voice-assistant/tmp`.
-
-Necro signing off
+* Runtime state lives in `~/.local/share/voice-assistant` (model, index, audit log,
+  daemon log) and `~/.config/voice-assistant` (your settings) — not in this repository.
+* The bundled brain is Qwen2.5-1.5B for speed on CPU; point `llm.model` at a larger GGUF
+  (or run Ollama on port 11434) for better conversation. Common file and system commands
+  are handled by a deterministic parser, so they work even without a model.

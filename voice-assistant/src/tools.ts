@@ -6,6 +6,9 @@ import { basename, dirname, join } from "node:path";
 import { HOME, TMP_DIR, collapseHome, resolveUserPath } from "./paths.ts";
 import { audit, canRead, canWrite, isDenied, realPath } from "./policy.ts";
 import { ensureIndex, searchIndex, type DirIndex } from "./indexer.ts";
+import {
+    openApp, openUrl, setVolume, setMute, systemStatus, startTimer, listTimers, lockScreen, notify,
+} from "./actions.ts";
 import type { Config } from "./config.ts";
 
 export type ToolName =
@@ -14,7 +17,16 @@ export type ToolName =
     | "find_files"
     | "read_file"
     | "write_file"
-    | "search_text";
+    | "search_text"
+    | "open_app"
+    | "open_url"
+    | "set_volume"
+    | "set_mute"
+    | "system_status"
+    | "set_timer"
+    | "list_timers"
+    | "lock_screen"
+    | "notify";
 
 export interface ToolResult {
     ok: boolean;
@@ -351,8 +363,28 @@ export function runTool(cfg: Config, name: string, args: Record<string, unknown>
             return toolWriteFile(cfg, { path: String(a.path ?? ""), content: String(a.content ?? "") });
         case "search_text":
             return toolSearchText(cfg, { query: String(a.query ?? ""), under: a.under as string | undefined, limit: a.limit as number | undefined });
+        case "open_app": {
+            const res = openApp(String(a.name ?? ""));
+            return { ...res, path: String(a.name ?? "") };
+        }
+        case "open_url":
+            return openUrl(String(a.url ?? ""));
+        case "set_volume":
+            return setVolume({ percent: a.percent as number | undefined, delta: a.delta as number | undefined });
+        case "set_mute":
+            return setMute(Boolean(a.muted ?? true));
+        case "system_status":
+            return systemStatus();
+        case "set_timer":
+            return startTimer({ minutes: a.minutes as number | undefined, seconds: a.seconds as number | undefined, label: a.label as string | undefined });
+        case "list_timers":
+            return listTimers();
+        case "lock_screen":
+            return lockScreen();
+        case "notify":
+            return notify({ title: a.title as string | undefined, text: a.text as string | undefined });
         default:
-            return { ok: false, text: `Unknown tool "${name}". Available: list_all_directories, list_directory, find_files, read_file, write_file, search_text.` };
+            return { ok: false, text: `Unknown tool "${name}".` };
     }
 }
 
@@ -363,5 +395,14 @@ export const TOOL_SPEC = `Tools (JSON args):
 - read_file {"path": string, "maxBytes"?: number} — read a text file (authorisation enforced).
 - write_file {"path": string, "content": string} — only works for paths the user authorised.
 - search_text {"query": string, "under"?: string, "limit"?: number} — grep file contents.
+- open_app {"name": string} — launch an application (chrome, firefox, code, files, terminal, settings…).
+- open_url {"url": string} — open a web address in the browser.
+- set_volume {"percent"?: number, "delta"?: number} — set or change volume; no args reads it.
+- set_mute {"muted": boolean} — mute or unmute sound.
+- system_status {} — battery, memory, load, temperature, uptime.
+- set_timer {"minutes"?: number, "seconds"?: number, "label"?: string} — announce when time is up.
+- list_timers {} — which timers are running.
+- lock_screen {} — lock the session.
+- notify {"title"?: string, "text"?: string} — desktop notification.
 
 Paths use ~ for the home folder and relative paths resolve against ~.`;

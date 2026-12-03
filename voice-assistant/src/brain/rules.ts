@@ -114,6 +114,29 @@ function resolveDirPath(p: string): string | null {
     return cur;
 }
 
+const WEB_TLDS = "com|org|net|io|dev|ai|co|in|me|app|edu|gov|uk|de|fr|xyz|sh|so|tv|info|site";
+
+/** "youtube.com" is a web address; "notes.md" is a file. */
+function isWebAddress(s: string): boolean {
+    if (/^(?:https?:\/\/|www\.)/i.test(s)) return true;
+    return new RegExp(`^[\\w-]+(?:\\.[\\w-]+)*\\.(?:${WEB_TLDS})(?:\\/\\S*)?$`, "i").test(s);
+}
+
+/** Parse "5 minutes", "90 seconds", "1 hour 30 minutes" into seconds. */
+function parseDuration(text: string): number | null {
+    let total = 0;
+    let found = false;
+    const re = /(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text))) {
+        const value = Number(m[1]);
+        const unit = m[2].toLowerCase();
+        total += unit.startsWith("h") ? value * 3600 : unit.startsWith("m") ? value * 60 : value;
+        found = true;
+    }
+    return found && total > 0 ? Math.round(total) : null;
+}
+
 const GUESS_EXTENSIONS = ["", ".md", ".txt", ".json", ".yaml", ".yml", ".py", ".ts", ".js", ".sh", ".csv"];
 
 /** Find the real file for a spoken name: case-insensitive, extension and prefix tolerant. */
@@ -146,6 +169,7 @@ export function parseCommand(input: string): Parsed | null {
     const text = clean(input);
     if (!text) return null;
     const t = text.replace(/[.!?]+$/, "");
+    let m: RegExpMatchArray | null = null;
 
     if (/^(exit|quit|stop|goodbye|bye|that's all|nothing else|shut down|go to sleep)\b/i.test(t)) {
         return { kind: "exit" };
@@ -154,7 +178,8 @@ export function parseCommand(input: string): Parsed | null {
         return {
             kind: "answer",
             answer:
-                "I can list and search your directories, find files by name, read files, and write to the files you authorise. Try: what directories do you know, find files named invoice, read notes todo dot markdown, or write buy milk to notes groceries dot txt.",
+                "I can open apps and websites, control the volume, set timers, lock the screen, report battery and system status, and search or read and write the files you authorise. " +
+                "Just say something like: hey nova, how is my laptop doing.",
         };
     }
     if (/^(what('s| is)? the )?(time|date)\b/i.test(t)) {
@@ -165,8 +190,59 @@ export function parseCommand(input: string): Parsed | null {
         };
     }
 
+    // ---- system actions ----
+    m = t.match(/^(?:set\s+)?(?:the\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?$/i);
+    if (m) return { kind: "tool", tool: "set_volume", args: { percent: Number(m[1]) } };
+    m = t.match(/^(?:turn\s+)?volume\s+(up|down)(?:\s+(?:by\s+)?(\d+))?$/i);
+    if (m) {
+        const step = m[2] ? Number(m[2]) : 10;
+        return { kind: "tool", tool: "set_volume", args: { delta: m[1].toLowerCase() === "up" ? step : -step } };
+    }
+    if (/^(?:what'?s|what is|check)\s+(?:the\s+)?volume|^how loud is it$/i.test(t)) {
+        return { kind: "tool", tool: "set_volume", args: {} };
+    }
+    if (/^(?:mute|silence|be quiet|sound off)$/i.test(t)) return { kind: "tool", tool: "set_mute", args: { muted: true } };
+    if (/^(?:unmute|sound on)$/i.test(t)) return { kind: "tool", tool: "set_mute", args: { muted: false } };
+
+    if (/^(?:system status|status report|battery|battery level)$/i.test(t) ||
+        /how(?:'s| is) (?:my|the) (?:laptop|system|pc|computer|machine)/i.test(t) ||
+        /(?:what'?s|how (?:much|is)) (?:my |the )?battery/i.test(t)) {
+        return { kind: "tool", tool: "system_status", args: {} };
+    }
+
+    m = t.match(/^(?:set\s+)?(?:a\s+)?timer\s+(?:for\s+)?(.+)$/i);
+    if (m) {
+        const seconds = parseDuration(m[1]);
+        if (seconds) {
+            const label = m[1].match(/\b(?:called|named)\s+(.+)$/i)?.[1];
+            return { kind: "tool", tool: "set_timer", args: label ? { seconds, label: unquote(label) } : { seconds } };
+        }
+    }
+    if (/^(?:what|which)\s+timers?(?:\s+(?:are\s+)?running)?$|^timers$/i.test(t)) {
+        return { kind: "tool", tool: "list_timers", args: {} };
+    }
+
+    if (/^lock(?:\s+(?:the\s+)?(?:screen|computer|laptop|session|pc))?$/i.test(t)) {
+        return { kind: "tool", tool: "lock_screen", args: {} };
+    }
+
+    // open / launch: files, web addresses or applications
+    m = t.match(/^(?:open|launch|start|run)\s+(?:the\s+)?(.+)$/i);
+    if (m) {
+        const target = unquote(m[1]);
+        if (isWebAddress(target)) return { kind: "tool", tool: "open_url", args: { url: target } };
+        if (looksLikePath(target)) {
+            return { kind: "tool", tool: "read_file", args: { path: existingFile(resolveFilePhrase(target)) } };
+        }
+        const dir = spokenPath(target);
+        if (dir) return { kind: "tool", tool: "list_directory", args: { path: dir } };
+        return { kind: "tool", tool: "open_app", args: { name: target } };
+    }
+    m = t.match(/^(?:go to|visit|browse)\s+(.+)$/i);
+    if (m) return { kind: "tool", tool: "open_url", args: { url: unquote(m[1]) } };
+
     // write <content> to <path> / save <content> in <path> / create <path> with <content>
-    let m = text.match(/^(?:write|save|put|append)\s+(.+?)\s+(?:to|into|in)\s+(.+)$/i);
+    m = text.match(/^(?:write|save|put|append)\s+(.+?)\s+(?:to|into|in)\s+(.+)$/i);
     if (m) {
         return { kind: "tool", tool: "write_file", args: { content: unquote(m[1]), path: unquote(m[2]) } };
     }

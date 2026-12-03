@@ -51,12 +51,24 @@ export interface PolicyConfig {
     deny: string[];
 }
 
+export interface WakeConfig {
+    /** Listen for a wake word instead of acting on every utterance. */
+    enabled: boolean;
+    /** Accepted wake words, longest first is computed automatically. */
+    words: string[];
+    /** After an answer, keep listening for follow-ups for this long. */
+    conversationMs: number;
+    /** Say "Yes?" when only the wake word was heard. */
+    ack: boolean;
+}
+
 export interface Config {
     name: string;
     stt: SttConfig;
     tts: TtsConfig;
     llm: LlmConfig;
     voice: VoiceConfig;
+    wake: WakeConfig;
     policy: PolicyConfig;
     index: { maxDepth: number; maxEntries: number; extraRoots: string[] };
 }
@@ -92,6 +104,12 @@ export function defaultConfig(): Config {
             maxSeconds: 20,
             waitSeconds: 8,
             hangoverMs: 850,
+        },
+        wake: {
+            enabled: true,
+            words: ["hey nova", "hi nova", "okay nova", "nova", "jarvis"],
+            conversationMs: 8000,
+            ack: true,
         },
         policy: {
             readRoots: ["~"],

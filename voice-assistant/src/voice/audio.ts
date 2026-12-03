@@ -1,5 +1,5 @@
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readSync, closeSync, statSync } from "node:fs";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { TMP_DIR } from "../paths.ts";
 import type { Config } from "../config.ts";
@@ -9,10 +9,21 @@ const CHANNELS = 1;
 const BYTES_PER_SAMPLE = 2;
 const FRAME_MS = 20;
 const FRAME_BYTES = (RATE * FRAME_MS) / 1000 * CHANNELS * BYTES_PER_SAMPLE; // 640
+const PREROLL_FRAMES = 15;
 
 export interface Utterance {
     pcm: Buffer;
     durationMs: number;
+}
+
+export interface SegmentOptions {
+    /** Give up if speech has not started within this many ms. */
+    waitMs?: number;
+    /** Hard stop for one utterance. */
+    maxMs?: number;
+    hangoverMs?: number;
+    /** Speech frames (20 ms each) required before an utterance counts. */
+    minSpeechFrames?: number;
 }
 
 /** RMS level of one frame in dBFS, with any DC offset removed. */
@@ -50,136 +61,159 @@ export function pcmToWav(pcm: Buffer, rate = RATE): Buffer {
     return Buffer.concat([header, pcm]);
 }
 
-interface RecordOptions {
-    onLevel?: (db: number, state: "waiting" | "speech" | "done") => void;
-    signal?: AbortSignal;
-}
-
 /**
- * Record a single utterance: wait for speech, then stop after `hangoverMs` of silence.
- * Returns null when nothing was said within `waitSeconds`.
+ * A single long-lived microphone capture. Audio is read from arecord's stdout and
+ * kept as a rolling buffer, so starts of sentences that happen while the previous
+ * answer was being spoken are not lost.
  */
-export async function recordUtterance(cfg: Config, opts: RecordOptions = {}): Promise<Utterance | null> {
-    if (!existsSync(TMP_DIR)) mkdirSync(TMP_DIR, { recursive: true });
-    const rawPath = join(TMP_DIR, `rec-${Date.now()}.pcm`);
-    const recorder = cfg.voice.recorder || "arecord";
-    const args = recorder.endsWith("arecord")
-        ? ["-q", "-t", "raw", "-f", "S16_LE", "-r", String(RATE), "-c", String(CHANNELS), rawPath]
-        : ["--record", "--format", "s16", "--rate", String(RATE), "--channels", String(CHANNELS), rawPath];
+export class MicStream {
+    private child: ChildProcessWithoutNullStreams | null = null;
+    private pcm: Buffer = Buffer.alloc(0);
+    private dbs: number[] = [];
+    private pending: Buffer = Buffer.alloc(0);
+    private stderr = "";
 
-    const child = spawn(recorder, args, { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    child.stderr?.on("data", (d) => { stderr += d.toString().slice(0, 2000); });
+    constructor(private cfg: Config) {}
 
-    const started = Date.now();
-    const waitMs = (cfg.voice.waitSeconds ?? 8) * 1000;
-    const maxMs = (cfg.voice.maxSeconds ?? 20) * 1000;
-    const hangoverFrames = Math.ceil((cfg.voice.hangoverMs ?? 850) / FRAME_MS);
-    const prerollFrames = 12;
-
-    const frames: number[] = []; // dB per frame
-    let pending = Buffer.alloc(0);
-    let consumed = 0;
-
-    const stop = () => {
-        try { child.kill("SIGTERM"); } catch { /* already gone */ }
-    };
-
-    let speechStart = -1;
-    let speechFrames = 0;
-    let silenceRun = 0;
-    let stopped = false;
-
-    while (!stopped) {
-        await Bun.sleep(40);
-        if (opts.signal?.aborted) { stop(); break; }
-        const elapsed = Date.now() - started;
-        let size = 0;
-        try { size = statSync(rawPath).size; } catch { /* not created yet */ }
-        if (size > consumed) {
-            const fd = openSync(rawPath, "r");
-            const chunk = Buffer.alloc(size - consumed);
-            readSync(fd, chunk, 0, chunk.length, consumed);
-            closeSync(fd);
-            consumed = size;
-            pending = Buffer.concat([pending, chunk]);
-            while (pending.length >= FRAME_BYTES) {
-                const db = frameDb(pending, 0);
-                frames.push(db);
-                pending = pending.subarray(FRAME_BYTES);
-            }
-        }
-
-        const recent = frames.length ? frames[frames.length - 1] : -120;
-        if (frames.length > 0) opts.onLevel?.(recent, speechStart >= 0 ? "speech" : "waiting");
-
-        // Calibrate on the first 500ms of ambient noise.
-        const calibrated = frames.length >= 25;
-        let threshold = cfg.voice.silenceDb;
-        if (threshold === null || threshold === undefined) {
-            if (!calibrated) {
-                if (elapsed > maxMs) stop();
-                continue;
-            }
-            const noiseFrames = frames.slice(0, 25).filter((db) => db > -110).sort((a, b) => a - b);
-            const floor = noiseFrames.length ? noiseFrames[Math.floor(noiseFrames.length / 2)] : -45;
-            // Speech only has to clear the ambient floor by 6 dB: laptop mics are quiet
-            // and a fixed threshold either misses speech or triggers on fan noise.
-            threshold = Math.max(-55, Math.min(-18, floor + 8));
-        }
-
-        if (speechStart < 0) {
-            const tail = frames.slice(-3);
-            if (tail.length === 3 && tail.every((db) => db > threshold)) {
-                speechStart = frames.length - 3;
-            } else if (elapsed > waitMs) {
-                stopped = true;
-            }
-        } else {
-            if (recent > threshold) {
-                speechFrames++;
-                silenceRun = 0;
-            } else {
-                silenceRun++;
-            }
-            if (silenceRun >= hangoverFrames) stopped = true;
-        }
-        if (elapsed > maxMs) stopped = true;
+    start(): void {
+        const recorder = this.cfg.voice.recorder || "arecord";
+        const args = recorder.endsWith("arecord")
+            ? ["-q", "-t", "raw", "-f", "S16_LE", "-r", String(RATE), "-c", String(CHANNELS), "-"]
+            : ["--record", "--format", "s16", "--rate", String(RATE), "--channels", String(CHANNELS), "-"];
+        const child = spawn(recorder, args, { stdio: ["ignore", "pipe", "pipe"] });
+        child.stdout.on("data", (chunk: Buffer) => this.consume(chunk));
+        child.stderr.on("data", (chunk: Buffer) => {
+            this.stderr = (this.stderr + chunk.toString()).slice(-2000);
+        });
+        child.once("error", (err) => {
+            this.stderr = `${this.stderr}\n${err.message}`;
+        });
+        this.child = child as ChildProcessWithoutNullStreams;
     }
 
-    stop();
-    await new Promise<void>((resolve) => {
-        if (child.exitCode !== null) return resolve();
-        child.once("exit", () => resolve());
-        setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* ignore */ } resolve(); }, 1500);
-    });
-    opts.onLevel?.(-100, "done");
-
-    if (child.exitCode !== 0 && child.exitCode !== null && !existsSync(rawPath) && stderr) {
-        throw new Error(`recorder (${recorder}) failed: ${stderr.trim().split("\n").pop()}`);
+    private consume(chunk: Buffer): void {
+        this.pending = this.pending.length ? Buffer.concat([this.pending, chunk]) : chunk;
+        while (this.pending.length >= FRAME_BYTES) {
+            const frame = Buffer.from(this.pending.subarray(0, FRAME_BYTES));
+            this.pcm = this.pcm.length ? Buffer.concat([this.pcm, frame]) : frame;
+            this.dbs.push(frameDb(frame, 0));
+            this.pending = this.pending.subarray(FRAME_BYTES);
+        }
     }
-    // Ignore clicks, taps and short noise bursts: real speech spans several frames.
-    if (speechStart < 0 || speechFrames < 12) return null;
 
-    let data = Buffer.alloc(0);
-    try {
-        const fd = openSync(rawPath, "r");
-        const size = statSync(rawPath).size;
-        data = Buffer.alloc(size);
-        readSync(fd, data, 0, size, 0);
-        closeSync(fd);
-    } catch {
+    /** Drop everything currently buffered (used after speaking, so we do not hear ourselves). */
+    flush(): void {
+        this.pcm = Buffer.alloc(0);
+        this.dbs = [];
+        this.pending = Buffer.alloc(0);
+    }
+
+    private trimTo(frame: number): void {
+        const bytes = Math.max(0, Math.min(frame, this.dbs.length)) * FRAME_BYTES;
+        this.pcm = this.pcm.subarray(bytes);
+        this.dbs = this.dbs.slice(Math.min(frame, this.dbs.length));
+        // Detach the view when the buffer has grown large, so memory does not creep.
+        if (this.pcm.length > 512 * 1024) this.pcm = Buffer.from(this.pcm);
+    }
+
+    private calibrate(): number {
+        const sample = this.dbs.slice(-60).filter((db) => db > -110).sort((a, b) => a - b);
+        const floor = sample.length ? sample[Math.floor(sample.length / 2)] : -45;
+        return Math.max(-55, Math.min(-18, floor + 7));
+    }
+
+    /** Wait for one spoken utterance and return its PCM. */
+    async next(opts: SegmentOptions = {}): Promise<Utterance | null> {
+        const waitMs = opts.waitMs ?? (this.cfg.voice.waitSeconds ?? 8) * 1000;
+        const maxMs = opts.maxMs ?? (this.cfg.voice.maxSeconds ?? 20) * 1000;
+        const hangover = Math.ceil((opts.hangoverMs ?? this.cfg.voice.hangoverMs ?? 850) / FRAME_MS);
+        const minSpeech = opts.minSpeechFrames ?? 12;
+
+        // Collect a little room tone so the threshold is meaningful right after a flush.
+        const calibDeadline = Date.now() + 1200;
+        while (this.cfg.voice.silenceDb == null && this.dbs.length < 25 && Date.now() < calibDeadline) {
+            await Bun.sleep(30);
+        }
+
+        const threshold = this.cfg.voice.silenceDb ?? this.calibrate();
+        const scanFrom = this.dbs.length;
+        let scan = scanFrom;
+        let speechStart = -1;
+        let speechFrames = 0;
+        let run = 0;
+        let silenceRun = 0;
+        const started = Date.now();
+
+        while (this.child) {
+            await Bun.sleep(25);
+            if (this.child.exitCode !== null && this.pcm.length === 0) {
+                throw new Error(`microphone stream stopped${this.stderr ? `: ${this.stderr.split("\n").pop()}` : ""}`);
+            }
+
+            for (; scan < this.dbs.length; scan++) {
+                const db = this.dbs[scan];
+                if (speechStart < 0) {
+                    if (db > threshold) {
+                        run++;
+                        if (run >= 3) {
+                            speechStart = scan - 2;
+                            speechFrames = run;
+                            silenceRun = 0;
+                        }
+                    } else {
+                        run = 0;
+                    }
+                } else if (db > threshold) {
+                    speechFrames++;
+                    silenceRun = 0;
+                } else {
+                    silenceRun++;
+                }
+            }
+
+            const elapsed = Date.now() - started;
+            const finished = speechStart >= 0 && silenceRun >= hangover;
+            if (!finished && elapsed < maxMs && (speechStart >= 0 || elapsed < waitMs)) continue;
+
+            if (speechStart < 0) return null;
+            const startFrame = Math.max(0, speechStart - PREROLL_FRAMES);
+            const endFrame = Math.max(startFrame + 1, scan - Math.round(hangover / 2));
+            const from = startFrame * FRAME_BYTES;
+            const to = Math.min(this.pcm.length, endFrame * FRAME_BYTES);
+            const pcm = Buffer.from(this.pcm.subarray(from, to));
+            this.trimTo(endFrame);
+            const durationMs = (pcm.length / (RATE * BYTES_PER_SAMPLE)) * 1000;
+            if (speechFrames < minSpeech || durationMs < 300) return null;
+            return { pcm, durationMs };
+        }
         return null;
     }
 
-    const startFrame = Math.max(0, speechStart - prerollFrames);
-    const endFrame = frames.length - Math.round((cfg.voice.hangoverMs ?? 850) / FRAME_MS / 2);
-    const from = startFrame * FRAME_BYTES;
-    const to = Math.max(from, Math.min(data.length, endFrame * FRAME_BYTES));
-    const pcm = data.subarray(from, to);
-    const durationMs = (pcm.length / (RATE * BYTES_PER_SAMPLE)) * 1000;
-    if (durationMs < 300) return null;
-    return { pcm, durationMs };
+    stop(): void {
+        if (!this.child) return;
+        try {
+            this.child.kill("SIGTERM");
+        } catch { /* already gone */ }
+        this.child = null;
+    }
+}
+
+/** Record a single utterance with a short-lived stream (press-to-talk). */
+export async function recordUtterance(cfg: Config, opts: SegmentOptions & { signal?: AbortSignal } = {}): Promise<Utterance | null> {
+    if (!existsSync(TMP_DIR)) mkdirSync(TMP_DIR, { recursive: true });
+    const mic = new MicStream(cfg);
+    mic.start();
+    const aborted = () => opts.signal?.aborted === true;
+    const poll = (async () => {
+        while (!aborted()) await Bun.sleep(100);
+        mic.stop();
+        return null;
+    })();
+    try {
+        return await Promise.race([mic.next(opts), poll]);
+    } finally {
+        mic.stop();
+    }
 }
 
 export function detectPlayer(): string {

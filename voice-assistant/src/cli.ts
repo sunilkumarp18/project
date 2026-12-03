@@ -3,37 +3,42 @@ import { createInterface } from "node:readline/promises";
 import { existsSync } from "node:fs";
 import { stdin, stdout } from "node:process";
 import { loadConfig, saveConfig, configPath, type Config } from "./config.ts";
-import { HOME, RUNTIME_DIR, INDEX_FILE, AUDIT_FILE, collapseHome } from "./paths.ts";
+import { HOME, RUNTIME_DIR, INDEX_FILE, AUDIT_FILE } from "./paths.ts";
 import { describePolicy, allowRead, allowWrite, revokeRead, revokeWrite, setPolicy } from "./policy.ts";
-import { buildIndex, ensureIndex, loadIndex, indexAgeHours, searchIndex } from "./indexer.ts";
-import { runTurn, describeCalls, resetHistory } from "./brain/agent.ts";
+import { buildIndex, ensureIndex, loadIndex, indexAgeHours } from "./indexer.ts";
+import { runTurn, describeCalls } from "./brain/agent.ts";
 import { parseCommand } from "./brain/rules.ts";
 import { resolveBackend } from "./brain/llm.ts";
-import { serverUp, startServer, stopServer, SERVER_URL, serverBinary, modelFile } from "./brain/server.ts";
+import { serverUp, startServer, stopServer, SERVER_URL, serverBinary, modelFile, ensureLocalBrain } from "./brain/server.ts";
 import { recordUtterance, detectPlayer, micAvailable } from "./voice/audio.ts";
 import { transcribePcm, sttReady } from "./voice/stt.ts";
 import { speak, ttsReady } from "./voice/tts.ts";
+import { runVoiceLoop } from "./voice/listener.ts";
+import {
+    daemonStatus, startDaemon, stopDaemon, enableService, disableService, serviceInstalled, DAEMON_LOG,
+} from "./daemon.ts";
 
 const cfgPath = configPath;
 
 function usage(): void {
     console.log(`nec — local voice assistant
 
-  nec                    start the voice conversation loop
+  nec                    always-listening mode: say "hey nova, ..." (Ctrl+C to stop)
   nec listen             same as above
+  nec push               press-to-talk: one command without the wake word
   nec ask "question"     one request, no microphone  [--speak]
   nec chat               text conversation loop
   nec say "text"         speak out loud
+  nec daemon start|stop|status|enable|disable   background service
   nec index [--rebuild]  rebuild the directory index
   nec policy             show what may be read and written
   nec policy allow-write <path>      authorise one file (or a folder with a trailing /)
-  nec policy revoke-write <path>
   nec policy allow-read <path>
-  nec policy revoke-read <path>
   nec brain [start|stop|status]      local language model
   nec doctor             check the installation
   nec setup              install/refresh whisper.cpp, Piper and the local model
 
+Wake words: ${loadConfig().wake.words.join(", ")}
 Config: ${cfgPath}
 Runtime: ${RUNTIME_DIR}`);
 }
@@ -46,81 +51,50 @@ function load(): Config {
 
 function banner(cfg: Config): void {
     console.log(`\n  ${cfg.name} — local voice assistant`);
-    console.log(`  home  ${HOME}`);
+    console.log(`  wake words: ${cfg.wake.words.join(", ")}`);
     console.log(`  reads ${cfg.policy.readRoots.join(", ")}   writes ${cfg.policy.writeAllow.length ? cfg.policy.writeAllow.join(", ") : "none authorised"}`);
-    console.log(`  stop with Ctrl+C, or say "stop"\n`);
+    console.log(`  Ctrl+C to stop, or say "stop"\n`);
 }
 
-async function ensureBrain(cfg: Config, verbose = false): Promise<void> {
-    if (cfg.llm.provider === "off") return;
-    if (await serverUp()) return;
-    if (!existsSync(serverBinary()) || !existsSync(modelFile(cfg))) {
-        if (verbose) console.log("  no local model installed — using the offline command parser (run `nec setup`)");
-        return;
-    }
-    if (verbose) process.stdout.write("  starting local language model...");
-    const res = await startServer(cfg, { quiet: true });
-    if (verbose) console.log(res.ok ? " ready" : ` not available (${res.detail}) — using the offline command parser`);
-    else if (!res.ok) console.error(`! local model: ${res.detail}`);
-}
-
-function printTurn(cfg: Config, userText: string, turn: { answer: string; backend: string; calls: Array<{ tool: string; ok: boolean; detail: string }> }): void {
+function printTurn(cfg: Config, turn: { answer: string; calls: Array<{ tool: string; ok: boolean; detail: string }> }): void {
     if (turn.calls.length) console.log(`  ↳ ${describeCalls(turn.calls).replace(/\n/g, "\n  ↳ ")}`);
     console.log(`${cfg.name} › ${turn.answer}\n`);
 }
 
-async function listenLoop(cfg: Config): Promise<void> {
-    const mic = micAvailable();
-    if (!mic) {
-        console.error("! no microphone detected by arecord. Use `nec ask \"...\"` or `nec chat` instead.");
-        process.exit(1);
+async function voiceMode(cfg: Config, opts: { verbose: boolean; daemon: boolean }): Promise<void> {
+    await ensureIndex(cfg, 12);
+    if (opts.verbose) banner(cfg);
+    const brain = await ensureLocalBrain(cfg, opts.verbose);
+    if (opts.verbose && brain === "missing") {
+        console.log("  no local model installed — using the offline command parser (run `nec setup`)\n");
     }
+    await runVoiceLoop(cfg, { verbose: opts.verbose });
+}
+
+async function pushToTalk(cfg: Config): Promise<void> {
     const ready = sttReady(cfg);
     if (!ready.ok) {
         console.error(`! ${ready.reason}`);
         process.exit(1);
     }
     await ensureIndex(cfg, 12);
-    banner(cfg);
-    await ensureBrain(cfg, true);
-
-    let stopping = false;
-    const controller = new AbortController();
-    process.on("SIGINT", () => {
-        stopping = true;
-        controller.abort();
-        console.log("\n  bye.\n");
-        setTimeout(() => process.exit(0), 300);
-    });
-
-    while (!stopping) {
-        process.stdout.write("  ● listening…  ");
-        let utterance;
-        try {
-            utterance = await recordUtterance(cfg, { signal: controller.signal });
-        } catch (err) {
-            console.error(`\n! recording failed: ${(err as Error).message}`);
-            break;
-        }
-        process.stdout.write("\r\x1b[K");
-        if (!utterance) continue;
-
-        const spoken = transcribePcm(cfg, utterance.pcm);
-        if (!spoken.text) {
-            console.log("  … (heard nothing intelligible)");
-            continue;
-        }
-        console.log(`you  › ${spoken.text}   (${(spoken.ms / 1000).toFixed(1)}s)`);
-        if (parseCommand(spoken.text)?.kind === "exit") {
-            console.log("\n  bye.\n");
-            return;
-        }
-        const turn = await runTurn(cfg, spoken.text, { usesVoice: true });
-        console.log(`  ↳ ${describeCalls(turn.calls).replace(/\n/g, "\n  ↳ ")}`);
-        console.log(`${cfg.name} › ${turn.answer}\n`);
-        await speak(cfg, turn.answer);
+    await ensureLocalBrain(cfg);
+    process.stdout.write("  listening…  ");
+    const utterance = await recordUtterance(cfg, { waitMs: 8000, maxMs: 20 });
+    process.stdout.write("\r\x1b[K");
+    if (!utterance) {
+        console.log("  heard nothing.");
+        return;
     }
-    process.exit(0);
+    const spoken = transcribePcm(cfg, utterance.pcm);
+    if (!spoken.text) {
+        console.log("  heard nothing intelligible.");
+        return;
+    }
+    console.log(`you  › ${spoken.text}`);
+    const turn = await runTurn(cfg, spoken.text, { usesVoice: true });
+    printTurn(cfg, turn);
+    await speak(cfg, turn.answer);
 }
 
 async function askCommand(cfg: Config, args: string[]): Promise<void> {
@@ -131,17 +105,17 @@ async function askCommand(cfg: Config, args: string[]): Promise<void> {
         process.exit(1);
     }
     await ensureIndex(cfg, 12);
-    await ensureBrain(cfg);
+    await ensureLocalBrain(cfg);
     const turn = await runTurn(cfg, text);
-    printTurn(cfg, text, turn);
+    printTurn(cfg, turn);
     if (doSpeak) await speak(cfg, turn.answer);
 }
 
 async function chatCommand(cfg: Config): Promise<void> {
     await ensureIndex(cfg, 12);
-    await ensureBrain(cfg, true);
-    banner(cfg);
+    await ensureLocalBrain(cfg, true);
     const rl = createInterface({ input: stdin, output: stdout });
+    console.log(`\n  ${cfg.name} — text mode. Ctrl+D or "exit" to leave.\n`);
     while (true) {
         let line: string;
         try {
@@ -152,7 +126,7 @@ async function chatCommand(cfg: Config): Promise<void> {
         if (!line) continue;
         if (/^(exit|quit|stop|bye)$/i.test(line)) break;
         const turn = await runTurn(cfg, line);
-        printTurn(cfg, line, turn);
+        printTurn(cfg, turn);
     }
     rl.close();
 }
@@ -187,12 +161,12 @@ function policyCommand(cfg: Config, args: string[]): void {
             return;
         }
         if (sub && sub !== "show") {
-            console.error(`usage: nec policy [show|allow-write <path>|revoke-write <path>|allow-read <path>|revoke-read <path>]`);
+            console.error("usage: nec policy [show|allow-write <path>|revoke-write <path>|allow-read <path>|revoke-read <path>]");
             process.exit(1);
         }
         const view = describePolicy(cfg);
         console.log("read roots     :", view.readRoots.join(", "));
-        console.log("write allowlist:", view.writeAllow.length ? view.writeAllow.join("\n                 ") : "(empty — the assistant cannot modify anything)");
+        console.log("write allowlist:", view.writeAllow.length ? view.writeAllow.join("\n                 ") : "(empty — the assistant cannot modify files)");
         console.log("protected      :", view.denied);
         console.log("config         :", cfgPath);
     } catch (err) {
@@ -211,20 +185,57 @@ async function doctor(cfg: Config): Promise<void> {
     line(stt.ok, "speech to text", stt.ok ? cfg.stt.binary : stt.reason);
     const tts = ttsReady(cfg);
     line(tts.ok, "text to speech", tts.ok ? cfg.tts.voice : tts.reason);
-    const player = detectPlayer();
-    line(player !== "none", "audio player", player);
+    line(detectPlayer() !== "none", "audio player", detectPlayer());
     line(micAvailable(), "microphone", "arecord + capture device");
+    line(cfg.wake.enabled, "wake word", cfg.wake.words.join(", "));
     const modelOk = existsSync(modelFile(cfg)) && existsSync(serverBinary());
-    line(modelOk, "local language model", modelOk ? `${modelFile(cfg)}` : "not installed — run: nec setup");
+    line(modelOk, "local language model", modelOk ? modelFile(cfg) : "not installed — run: nec setup");
     const up = await serverUp();
     line(up ? true : "warn", "model server", up ? SERVER_URL : "not running (started on demand, or: nec brain start)");
     const index = loadIndex();
     line(index ? true : "warn", "directory index", index ? `${index.count} directories, ${indexAgeHours(index).toFixed(1)}h old` : "missing — run: nec index");
     const backend = await resolveBackend(cfg);
     line(backend ? true : "warn", "brain", backend ? backend.label : "offline rule parser only");
+    const daemon = daemonStatus();
+    line(daemon.running ? true : "warn", "background service", daemon.running ? daemon.detail : (serviceInstalled() ? "installed, not running" : "not installed (nec daemon enable)"));
     console.log(`  ✓ policy: reads ${cfg.policy.readRoots.join(", ")}; writes ${cfg.policy.writeAllow.length} authorised path(s)`);
-    console.log(`  ✓ audit log: ${AUDIT_FILE}`);
-    console.log("");
+    console.log(`  ✓ audit log: ${AUDIT_FILE}\n`);
+}
+
+function daemonCommand(cfg: Config, args: string[]): void {
+    const sub = args[0] ?? "status";
+    switch (sub) {
+        case "start": {
+            startDaemon(cfg).then((res) => {
+                console.log(res.ok ? `ok — ${res.detail}` : `! ${res.detail}`);
+                if (!res.ok) console.log(`  see ${DAEMON_LOG}`);
+            });
+            return;
+        }
+        case "stop": {
+            const res = stopDaemon();
+            console.log(res.ok ? res.detail : `! ${res.detail}`);
+            return;
+        }
+        case "enable": {
+            const res = enableService();
+            console.log(res.ok ? `ok — ${res.detail}` : `! ${res.detail}`);
+            return;
+        }
+        case "disable": {
+            const res = disableService();
+            console.log(res.ok ? `ok — ${res.detail}` : `! ${res.detail}`);
+            return;
+        }
+        case "logs":
+            console.log(DAEMON_LOG);
+            return;
+        default: {
+            const status = daemonStatus();
+            console.log(status.detail);
+            if (serviceInstalled()) console.log("systemd unit installed: ~/.config/systemd/user/nec.service");
+        }
+    }
 }
 
 async function main(): Promise<void> {
@@ -236,7 +247,13 @@ async function main(): Promise<void> {
     switch (cmd) {
         case "listen":
         case "voice":
-            await listenLoop(cfg);
+            await voiceMode(cfg, { verbose: true, daemon: false });
+            return;
+        case "__daemon":
+            await voiceMode(cfg, { verbose: true, daemon: true });
+            return;
+        case "push":
+            await pushToTalk(cfg);
             return;
         case "ask":
             await askCommand(cfg, args);
@@ -261,6 +278,9 @@ async function main(): Promise<void> {
         }
         case "policy":
             policyCommand(cfg, args);
+            return;
+        case "daemon":
+            daemonCommand(cfg, args);
             return;
         case "brain": {
             const sub = args[0] ?? "status";
@@ -293,7 +313,7 @@ async function main(): Promise<void> {
             usage();
             return;
         default:
-            // Treat unknown first argument as a question: nec "find my notes"
+            // Unknown first argument: treat the whole line as a question.
             await askCommand(cfg, argv);
     }
 }
@@ -302,5 +322,3 @@ main().catch((err) => {
     console.error(`nec: ${(err as Error).message}`);
     process.exit(1);
 });
-
-export { searchIndex, resetHistory, ensureIndex, collapseHome };

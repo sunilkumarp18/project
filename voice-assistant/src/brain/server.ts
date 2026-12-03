@@ -41,6 +41,22 @@ export async function serverUp(ms = 700): Promise<boolean> {
     }
 }
 
+/**
+ * Make sure a brain is available: reuse a running server, start the bundled one,
+ * or report that only the offline rule parser is usable.
+ */
+export async function ensureLocalBrain(cfg: Config, verbose = false): Promise<"running" | "started" | "missing" | "failed" | "off"> {
+    if (cfg.llm.provider === "off") return "off";
+    if (await serverUp()) return "running";
+    if (!existsSync(serverBinary()) || !existsSync(modelFile(cfg))) return "missing";
+    if (verbose) process.stdout.write("  starting local model…");
+    const res = await startServer(cfg, { quiet: true });
+    if (verbose) {
+        console.log(res.ok ? " ready" : ` not available (${res.detail})`);
+    }
+    return res.ok ? "started" : "failed";
+}
+
 export async function startServer(cfg: Config, { quiet = false } = {}): Promise<{ ok: boolean; detail: string }> {
     if (await serverUp()) return { ok: true, detail: `already running at ${SERVER_URL}` };
     if (!existsSync(serverBinary())) {
