@@ -1,10 +1,12 @@
 #!/usr/bin/env bun
 import { createInterface } from "node:readline/promises";
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, statSync } from "node:fs";
 import { stdin, stdout } from "node:process";
 import { join } from "node:path";
 import { loadConfig, saveConfig, configPath, type Config } from "./config.ts";
-import { HOME, RUNTIME_DIR, INDEX_FILE, AUDIT_FILE, CONVERSATION_LOG, CHANGES_LOG } from "./paths.ts";
+import { HOME, RUNTIME_DIR, INDEX_FILE, AUDIT_FILE, CONVERSATION_LOG, CHANGES_LOG, MODELS_DIR } from "./paths.ts";
+import { systemReport, type InfoTopic } from "./systeminfo.ts";
+import { loadApps, searchApps } from "./apps.ts";
 import { describePolicy, allowRead, allowWrite, revokeRead, revokeWrite, setPolicy } from "./policy.ts";
 import { buildIndex, ensureIndex, loadIndex, indexAgeHours } from "./indexer.ts";
 import { runTurn, describeCalls } from "./brain/agent.ts";
@@ -12,7 +14,7 @@ import { parseCommand } from "./brain/rules.ts";
 import { resolveBackend } from "./brain/llm.ts";
 import { serverUp, startServer, stopServer, SERVER_URL, serverBinary, modelFile, ensureLocalBrain } from "./brain/server.ts";
 import { MicStream, recordUtterance, detectPlayer, micAvailable } from "./voice/audio.ts";
-import { transcribePcm, sttReady } from "./voice/stt.ts";
+import { transcribePcm, sttReady, whisperModel } from "./voice/stt.ts";
 import { speak, ttsReady } from "./voice/tts.ts";
 import { runVoiceLoop, extractWake } from "./voice/listener.ts";
 import {
@@ -33,6 +35,9 @@ function usage(): void {
   nec daemon start|stop|status|enable|disable   background service
   nec test-mic           record a few seconds and show what was heard (microphone check)
   nec logs               paths of the conversation and change logs
+  nec system [topic]     machine facts: battery, wifi, time, disk, memory, cpu, brightness, volume
+  nec apps [query]       installed applications Necro can open
+  nec model              which local language model is installed
   nec index [--rebuild]  rebuild the directory index
   nec policy             show what may be read and written
   nec policy allow-write <path>      authorise one file (or a folder with a trailing /)
@@ -328,6 +333,32 @@ async function main(): Promise<void> {
         case "mic":
             await testMic(cfg);
             return;
+        case "system": {
+            const topic = (args[0] ?? "all") as InfoTopic;
+            const report = systemReport(topic);
+            console.log(report.text);
+            process.exitCode = report.ok ? 0 : 1;
+            return;
+        }
+        case "apps": {
+            const query = args.join(" ").trim();
+            const apps = query ? searchApps(query, 40) : loadApps();
+            if (!apps.length) console.log(`no installed application matches "${query}"`);
+            for (const app of apps) console.log(`${app.name}  (${app.id})`);
+            return;
+        }
+        case "model": {
+            const active = modelFile(cfg);
+            console.log(`using   ${active}`);
+            for (const name of ["qwen2.5-3b-instruct-q4_k_m.gguf", "qwen2.5-1.5b-instruct-q4_k_m.gguf", "ggml-small.en.bin", "ggml-base.en.bin"]) {
+                const p = join(MODELS_DIR, name);
+                let size = "missing";
+                try { size = `${(statSync(p).size / 1024 / 1024).toFixed(0)} MB`; } catch { /* missing */ }
+                console.log(`  ${name.padEnd(38)} ${size}`);
+            }
+            console.log(`speech  ${whisperModel(cfg)}`);
+            return;
+        }
         case "logs": {
             console.log(`conversation  ${CONVERSATION_LOG}`);
             console.log(`changes       ${CHANGES_LOG}`);

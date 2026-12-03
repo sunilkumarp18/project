@@ -91,9 +91,10 @@ export function defaultConfig(): Config {
             enabled: true,
         },
         llm: {
-            provider: "auto",
+            // "local" keeps Necro fully offline: no cloud key is ever used.
+            provider: "local",
             baseUrl: "",
-            model: "qwen2.5-1.5b-instruct",
+            model: "necro",
             apiKeyEnv: "OPENAI_API_KEY",
             maxTokens: 400,
             temperature: 0.2,

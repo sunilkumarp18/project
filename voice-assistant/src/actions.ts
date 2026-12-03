@@ -1,8 +1,10 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DATA_DIR } from "./paths.ts";
+import { DATA_DIR, collapseHome } from "./paths.ts";
 import { audit } from "./policy.ts";
+import { findApp, launchApp, searchApps } from "./apps.ts";
+import { systemReport, type InfoTopic } from "./systeminfo.ts";
 
 const TIMERS_FILE = join(DATA_DIR, "timers.json");
 
@@ -16,42 +18,46 @@ function launch(cmd: string, args: string[]): void {
     child.unref();
 }
 
-const APP_ALIASES: Record<string, string[]> = {
-    browser: ["google-chrome", "firefox", "chromium"],
-    chrome: ["google-chrome", "chromium"],
-    firefox: ["firefox"],
-    code: ["code"],
-    vscode: ["code"],
-    editor: ["code", "gedit"],
-    files: ["nautilus", "xdg-open"],
-    folder: ["nautilus"],
-    terminal: ["x-terminal-emulator", "gnome-terminal", "konsole"],
-    music: ["spotify", "rhythmbox"],
-    video: ["vlc"],
-    calculator: ["gnome-calculator"],
-    settings: ["gnome-control-center"],
-};
-
+/**
+ * Launch an installed application by the name a person would say. Resolution goes
+ * through the desktop entries, so any installed app works, not just a hardcoded list.
+ */
 export function openApp(rawName: string): { ok: boolean; text: string } {
-    const name = rawName.trim().toLowerCase().replace(/\s+/g, " ");
+    const name = rawName.trim().replace(/\s+/g, " ");
     if (!name) return { ok: false, text: "Refused: no application name given" };
-    const candidates = APP_ALIASES[name] ?? [name.replace(/\s+/g, "-")];
-    for (const candidate of candidates) {
-        if (!Bun.which(candidate)) continue;
-        launch(candidate, []);
-        audit({ tool: "open_app", ok: true, detail: candidate });
-        return { ok: true, text: `Opened ${candidate}.` };
+
+    const app = findApp(name);
+    if (app && launchApp(app)) {
+        audit({ tool: "open_app", ok: true, detail: `${app.name} (${app.id})` });
+        return { ok: true, text: `Opened ${app.name}.` };
     }
-    // Fall back to the desktop's application launcher, and trust only its exit status.
-    if (Bun.which("gtk-launch")) {
-        const res = run("gtk-launch", [name]);
-        if (res.ok) {
-            audit({ tool: "open_app", ok: true, detail: `gtk-launch ${name}` });
-            return { ok: true, text: `Opened ${name}.` };
-        }
+
+    // A bare command on PATH (e.g. "htop") is still worth trying.
+    const binary = name.toLowerCase().replace(/\s+/g, "-");
+    if (Bun.which(binary)) {
+        launch(binary, []);
+        audit({ tool: "open_app", ok: true, detail: binary });
+        return { ok: true, text: `Opened ${binary}.` };
     }
+
+    const near = searchApps(name, 3).map((entry) => entry.name);
     audit({ tool: "open_app", ok: false, detail: `not found: ${name}` });
-    return { ok: false, text: `I could not find an application called "${rawName}".` };
+    return {
+        ok: false,
+        text: near.length
+            ? `I could not open "${name}". Did you mean ${near.join(" or ")}?`
+            : `I could not find an application called "${rawName}".`,
+    };
+}
+
+/** Open a file or folder in its default desktop application. */
+export function openPath(path: string): { ok: boolean; text: string } {
+    const target = path.trim();
+    if (!target) return { ok: false, text: "Refused: no path given" };
+    if (!Bun.which("xdg-open")) return { ok: false, text: "Opening files needs xdg-open, which is not installed." };
+    launch("xdg-open", [target]);
+    audit({ tool: "open_path", ok: true, detail: collapseHome(target) });
+    return { ok: true, text: `Opened ${collapseHome(target)}.` };
 }
 
 export function openUrl(url: string): { ok: boolean; text: string } {
@@ -100,31 +106,11 @@ function readFileSafe(path: string): string | null {
     }
 }
 
-export function systemStatus(): { ok: boolean; text: string } {
-    const parts: string[] = [];
-    const cap = readFileSafe("/sys/class/power_supply/BAT1/capacity");
-    const state = readFileSafe("/sys/class/power_supply/BAT1/status");
-    if (cap) parts.push(`battery ${cap} percent${state ? ` (${state.toLowerCase()})` : ""}`);
-
-    const load = readFileSafe("/proc/loadavg")?.split(" ")[0];
-    if (load) parts.push(`load ${Number(load).toFixed(2)}`);
-
-    const mem = readFileSafe("/proc/meminfo");
-    if (mem) {
-        const total = Number(mem.match(/MemTotal:\s+(\d+)/)?.[1] ?? 0);
-        const available = Number(mem.match(/MemAvailable:\s+(\d+)/)?.[1] ?? 0);
-        if (total) parts.push(`memory ${Math.round(((total - available) / total) * 100)} percent used`);
-    }
-
-    const up = readFileSafe("/proc/uptime")?.split(" ")[0];
-    if (up) parts.push(`up ${Math.floor(Number(up) / 3600)} hours`);
-
-    const cpuTemp = readFileSafe("/sys/class/thermal/thermal_zone0/temp");
-    if (cpuTemp && Number(cpuTemp) > 1000) parts.push(`${Math.round(Number(cpuTemp) / 1000)} degrees`);
-
-    audit({ tool: "system_status", ok: true, detail: parts.join("; ") });
-    if (!parts.length) return { ok: false, text: "I could not read the system status here." };
-    return { ok: true, text: `System: ${parts.join(", ")}.` };
+/** Battery, wifi, time, disk, memory, cpu, brightness, volume - all read locally. */
+export function systemStatus(topic: InfoTopic = "all"): { ok: boolean; text: string } {
+    const report = systemReport(topic);
+    audit({ tool: "system_status", ok: report.ok, detail: `${topic}: ${report.text}`.slice(0, 180) });
+    return { ok: report.ok, text: report.text };
 }
 
 export function startTimer(args: { seconds?: number; minutes?: number; label?: string }): { ok: boolean; text: string } {
@@ -171,7 +157,7 @@ export function lockScreen(): { ok: boolean; text: string } {
 
 export function notify(args: { title?: string; text?: string }): { ok: boolean; text: string } {
     if (!Bun.which("notify-send")) return { ok: false, text: "Desktop notifications are not available." };
-    const title = args.title ?? "Nova";
+    const title = args.title ?? "Necro";
     const body = args.text ?? "";
     const res = run("notify-send", ["-a", "nec", title, body]);
     audit({ tool: "notify", ok: res.ok, detail: `${title}: ${body}`.slice(0, 120) });

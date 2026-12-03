@@ -22,8 +22,15 @@ Say a wake word, then your request in one breath:
 
 | You say | What happens |
 | --- | --- |
-| "hey necro, how is my laptop doing" | battery, memory, load, temperature, uptime |
-| "necro, open my browser" / "open youtube.com" | launches the app, or the page in the browser |
+| "hey necro, how is my laptop doing" | battery, wifi, time, memory, disk, load, temperature, brightness, volume |
+| "necro, which wifi am I connected to" | SSID, signal, IP address and gateway |
+| "necro, what time is it" | clock, date and timezone |
+| "necro, how much disk space is left" | free space on the home partition |
+| "necro, what's my brightness" | screen brightness percentage |
+| "necro, what apps are installed" | every installed application, read from the desktop entries |
+| "necro, open spotify" / "open chrome" / "open my downloads folder" | launches any installed app, or opens a file or folder |
+| "necro, open youtube.com" | opens the page in the browser |
+| "necro, create a folder called invoices" | makes a folder (only inside an authorised write path) |
 | "necro, turn it down a bit" / "set the volume to 40" | changes the system volume |
 | "necro, mute" | mutes sound |
 | "necro, remind me in ten minutes" | speaks a reminder when the time is up |
@@ -86,6 +93,32 @@ scripts/logged.sh "restart the service" systemctl --user restart nec.service
 Both cap themselves: when an entry would push the file past its limit (256 KB conversation,
 512 KB changes by default, `logs.*MaxBytes` in the config) the same file is rewritten from
 scratch rather than growing forever. `nec logs` prints the paths and limits.
+
+## Models and offline behaviour
+
+Necro runs entirely on the laptop; `llm.provider` is `local`, so no cloud API is ever
+contacted, even when an API key exists in the environment. It picks the best model that is
+actually present in `~/.local/share/voice-assistant/models`:
+
+| Job | Preferred | Falls back to |
+| --- | --- | --- |
+| Understanding free-form phrasing | `qwen2.5-3b-instruct-q4_k_m.gguf` (2.0 GB) | `qwen2.5-1.5b-instruct` (1.1 GB) |
+| Speech to text | `ggml-small.en.bin` (466 MB) | `ggml-base.en.bin` (142 MB) |
+| Speech output | Piper `en_US-lessac-medium` | — |
+
+A half-downloaded model is ignored (each file has a minimum size), so the assistant keeps
+working while a download is in progress. `nec model` shows what is installed and what is in
+use; `nec brain stop` picks up a newly downloaded model on the next request.
+
+```bash
+scripts/fetch-models.sh        # resumable: 3B brain + small.en speech model
+nec model                      # what is installed vs in use
+```
+
+Only clear requests need the language model at all: opening apps and files, machine facts
+(wifi, battery, clock, disk, brightness, volume), timers, volume and file work are handled
+by a deterministic parser that reads the same local tools. That is what makes those answers
+exact and immediate rather than a model's guess.
 
 ## Install
 
@@ -160,7 +193,9 @@ src/brain/agent.ts     tool-calling loop and prompt
 src/brain/rules.ts     offline intent parser for common phrases
 src/brain/llm.ts       llama.cpp / OpenAI / Anthropic backends
 src/brain/server.ts    local model lifecycle
-src/actions.ts         apps, URLs, volume, timers, status, lock, notifications
+src/apps.ts            installed applications, read from .desktop entries
+src/systeminfo.ts      battery, wifi, clock, disk, memory, cpu, brightness, volume
+src/actions.ts         apps, files, URLs, volume, timers, status, lock, notifications
 src/tools.ts           file tools and the action registry
 src/policy.ts          read roots, write allowlist, deny list, audit log
 src/indexer.ts         home directory index
@@ -172,6 +207,8 @@ scripts/setup.sh       downloads the runtime assets
 
 * Runtime state lives in `~/.local/share/voice-assistant` (model, index, audit log,
   daemon log) and `~/.config/voice-assistant` (your settings) — not in this repository.
-* The bundled brain is Qwen2.5-1.5B for speed on CPU; point `llm.model` at a larger GGUF
-  (or run Ollama on port 11434) for better conversation. Common file and system commands
-  are handled by a deterministic parser, so they work even without a model.
+* The brain is a local Qwen2.5 GGUF (3B when downloaded, otherwise 1.5B) served by the
+  bundled llama.cpp on 127.0.0.1 only. Nothing is sent to a cloud service, and the machine
+  facts are read from sysfs, /proc, NetworkManager and PipeWire rather than the network.
+* Fine-tuning is not needed for the tasks Necro performs: they are tool calls, and the tools
+  are exact. Adding a model is what improves free-form conversation, not more training data.

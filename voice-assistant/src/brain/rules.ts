@@ -9,7 +9,7 @@ export type Parsed =
     | { kind: "exit" };
 
 const FILLERS = [
-    /^(hey|ok|okay|hi|hello)\s+(nova|assistant|computer)\b[,]?\s*/i,
+    /^(hey|ok|okay|hi|hello)\s+(necro|neckro|nekro|inacro|necroh|assistant|computer)\b[,]?\s*/i,
     /^(can|could|would)\s+you\s+(please\s+)?/i,
     /^please\s+/i,
     /\s+please$/i,
@@ -42,6 +42,10 @@ function spokenPath(phrase: string): string | null {
         const abs = join(HOME, candidate);
         if (existsSync(abs)) return collapseHome(abs);
     }
+    // Case-insensitive, per-segment resolution so "downloads" finds ~/Downloads
+    // and "nec/voice assistant" finds ~/necro/voice-assistant.
+    const resolved = resolveDirPath(bare);
+    if (resolved && existsSync(resolved)) return collapseHome(resolved);
     // "nec" should find "necro" when that is the only folder starting with it.
     const prefix = bare.toLowerCase();
     try {
@@ -173,6 +177,35 @@ function existingFile(candidate: string): string {
     return candidate;
 }
 
+const TOPIC_WORDS: Array<[RegExp, string]> = [
+    [/\b(?:wifi|wi-fi|wireless|ssid)\b/i, "wifi"],
+    [/\b(?:network|ip address|am i online|internet connection)\b/i, "network"],
+    [/\bbattery\b/i, "battery"],
+    [/\b(?:time|clock|what time)\b/i, "time"],
+    [/\b(?:disk|storage|space|hard drive|ssd)\b/i, "disk"],
+    [/\b(?:memory|ram)\b/i, "memory"],
+    [/\b(?:cpu|processor|load|temperature)\b/i, "cpu"],
+    [/\b(?:brightness|screen bright)\b/i, "brightness"],
+    [/\b(?:volume|sound level|loud)\b/i, "volume"],
+];
+
+/** Which machine fact a question is about, if it is about the machine at all. */
+function infoTopic(t: string): string | null {
+    if (/^(?:system status|status report|status|how is my (?:laptop|system|pc|computer|machine)|laptop status|system info|system information)$/i.test(t)) {
+        return "all";
+    }
+    if (/^(?:what(?:'s| is) my |how(?:'s| is) my |what is the |how much |show |check |tell me |which )/i.test(t) &&
+        /\b(?:wifi|wi-fi|wireless|ssid|network|battery|time|date|clock|disk|storage|space|memory|ram|cpu|processor|brightness|volume)\b/i.test(t)) {
+        for (const [re, topic] of TOPIC_WORDS) {
+            if (re.test(t)) return topic;
+        }
+    }
+    if (/^(?:am i (?:online|connected)(?: to (?:the )?(?:wifi|network|internet))?)$/i.test(t)) return "wifi";
+    if (/^(?:battery|battery level|battery status)$/i.test(t)) return "battery";
+    if (/^(?:wifi|network status|network)$/i.test(t)) return "wifi";
+    return null;
+}
+
 /** Parse a spoken/typed command without any model. Covers the common file workflows. */
 export function parseCommand(input: string): Parsed | null {
     const text = clean(input);
@@ -187,8 +220,9 @@ export function parseCommand(input: string): Parsed | null {
         return {
             kind: "answer",
             answer:
-                "I can open apps and websites, control the volume, set timers, lock the screen, report battery and system status, and search or read and write the files you authorise. " +
-                "Just say something like: hey nova, how is my laptop doing.",
+                "I can open any installed app, file or folder, control the volume, set timers, lock the screen, and tell you the wifi, battery, time, disk space, memory and temperature. " +
+                "I can also search, read, create and write the files you authorise. " +
+                "Just say something like: hey necro, which wifi am I on.",
         };
     }
     if (/^(what('s| is)? the )?(time|date)\b/i.test(t)) {
@@ -213,11 +247,9 @@ export function parseCommand(input: string): Parsed | null {
     if (/^(?:mute|silence|be quiet|sound off)$/i.test(t)) return { kind: "tool", tool: "set_mute", args: { muted: true } };
     if (/^(?:unmute|sound on)$/i.test(t)) return { kind: "tool", tool: "set_mute", args: { muted: false } };
 
-    if (/^(?:system status|status report|battery|battery level)$/i.test(t) ||
-        /how(?:'s| is) (?:my|the) (?:laptop|system|pc|computer|machine)/i.test(t) ||
-        /(?:what'?s|how (?:much|is)) (?:my |the )?battery/i.test(t)) {
-        return { kind: "tool", tool: "system_status", args: {} };
-    }
+    // Everything about the machine itself: battery, wifi, clock, disk, memory...
+    const topic = infoTopic(t);
+    if (topic) return { kind: "tool", tool: "system_status", args: { topic } };
 
     m = t.match(/^(?:set\s+)?(?:a\s+)?timer\s+(?:for\s+)?(.+)$/i);
     if (m) {
@@ -243,14 +275,28 @@ export function parseCommand(input: string): Parsed | null {
     // open / launch: files, web addresses or applications
     m = t.match(/^(?:open|launch|start|run)\s+(?:the\s+)?(.+)$/i);
     if (m) {
-        const target = unquote(m[1]).replace(/^(?:my|the|our|a|an)\s+/i, "");
+        const target = unquote(m[1]).replace(/^(?:my|the|our|a|an)\s+/i, "").trim();
         if (isWebAddress(target)) return { kind: "tool", tool: "open_url", args: { url: target } };
+        // "open <thing>" opens it in its default app: files and folders included.
         if (looksLikePath(target)) {
-            return { kind: "tool", tool: "read_file", args: { path: existingFile(resolveFilePhrase(target)) } };
+            return { kind: "tool", tool: "open_path", args: { path: existingFile(resolveFilePhrase(target)) } };
         }
         const dir = spokenPath(target);
-        if (dir) return { kind: "tool", tool: "list_directory", args: { path: dir } };
-        return { kind: "tool", tool: "open_app", args: { name: target } };
+        if (dir) return { kind: "tool", tool: "open_path", args: { path: dir } };
+        const appName = target.replace(/\s+(?:app|application|program)$/i, "").trim();
+        return { kind: "tool", tool: "open_app", args: { name: appName } };
+    }
+
+    // create a folder / make a directory
+    m = t.match(/^(?:create|make|add)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+)?(?:folder|directory|dir)\s+(?:called\s+|named\s+)?(.+)$/i);
+    if (m) return { kind: "tool", tool: "create_directory", args: { path: unquote(m[1]) } };
+    m = t.match(/^(?:create|make)\s+(?:the\s+)?(?:folder|directory)\s+(.+)$/i);
+    if (m) return { kind: "tool", tool: "create_directory", args: { path: unquote(m[1]) } };
+
+    // installed applications
+    if (/^(?:what|which|list|show)(?:\s+\w+){0,3}\s+(?:apps|applications|programs)(?:\s+(?:are\s+)?(?:installed|available))?/i.test(t)) {
+        const q = t.match(/(?:matching|named|called|containing|for)\s+(.+)$/i);
+        return { kind: "tool", tool: "list_apps", args: q ? { query: unquote(q[1]) } : {} };
     }
     m = t.match(/^(?:go to|visit|browse)\s+(.+)$/i);
     if (m) return { kind: "tool", tool: "open_url", args: { url: unquote(m[1]) } };

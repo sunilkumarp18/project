@@ -1,8 +1,22 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pcmToWav } from "./audio.ts";
 import { TMP_DIR } from "../paths.ts";
 import type { Config } from "../config.ts";
+
+/**
+ * Whisper model to use: a downloaded ggml-small.en is markedly more accurate
+ * than base.en at a speed this laptop still handles, so prefer it when present.
+ */
+export function whisperModel(cfg: Config): string {
+    const small = join(dirname(cfg.stt.model), "ggml-small.en.bin");
+    try {
+        // A partially downloaded file is useless to whisper, so require the full size.
+        if (statSync(small).size > 400_000_000) return small;
+    } catch { /* not downloaded */ }
+    return cfg.stt.model;
+}
 
 export interface Transcription {
     text: string;
@@ -11,7 +25,8 @@ export interface Transcription {
 
 export function sttReady(cfg: Config): { ok: boolean; reason?: string } {
     if (!existsSync(cfg.stt.binary)) return { ok: false, reason: `whisper-cli not found at ${cfg.stt.binary} (run: nec setup)` };
-    if (!existsSync(cfg.stt.model)) return { ok: false, reason: `model not found at ${cfg.stt.model} (run: nec setup)` };
+    const model = whisperModel(cfg);
+    if (!existsSync(model)) return { ok: false, reason: `model not found at ${model} (run: nec setup)` };
     return { ok: true };
 }
 
@@ -27,7 +42,7 @@ export function transcribePcm(cfg: Config, pcm: Buffer): Transcription {
 export function transcribeWav(cfg: Config, wavPath: string): Transcription {
     const started = Date.now();
     const res = spawnSync(cfg.stt.binary, [
-        "-m", cfg.stt.model,
+        "-m", whisperModel(cfg),
         "-f", wavPath,
         "-l", cfg.stt.language || "en",
         "-t", String(cfg.stt.threads || 4),

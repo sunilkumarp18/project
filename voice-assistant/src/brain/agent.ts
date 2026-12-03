@@ -18,7 +18,8 @@ export interface Turn {
 
 /** Tools whose result is the final answer. */
 const ACTION_TOOLS = new Set([
-    "open_app", "open_url", "set_volume", "set_mute", "set_timer", "list_timers", "lock_screen", "notify", "write_file",
+    "open_app", "open_path", "open_url", "create_directory", "set_volume", "set_mute", "set_timer",
+    "list_timers", "lock_screen", "notify", "write_file", "system_status", "list_apps",
 ]);
 
 let history: Msg[] = [];
@@ -48,13 +49,24 @@ function systemPrompt(cfg: Config): string {
         'Q: remind me in ten minutes',
         'A: {"tool":"set_timer","args":{"minutes":10}}',
         'Q: how is my laptop doing',
-        'A: {"tool":"system_status","args":{}}',
+        'A: {"tool":"system_status","args":{"topic":"all"}}',
+        'Q: which wifi am I connected to',
+        'A: {"tool":"system_status","args":{"topic":"wifi"}}',
+        'Q: how much disk space is left',
+        'A: {"tool":"system_status","args":{"topic":"disk"}}',
+        'Q: open my downloads folder',
+        'A: {"tool":"open_path","args":{"path":"~/Downloads"}}',
+        'Q: open spotify',
+        'A: {"tool":"open_app","args":{"name":"spotify"}}',
+        'Q: create a folder called invoices',
+        'A: {"tool":"create_directory","args":{"path":"~/invoices"}}',
         "",
         "TOOLS",
         TOOL_SPEC,
         "",
         "RULES",
         "- Anything about files, folders, counts or file contents REQUIRES a tool call first. Never answer those from memory.",
+        "- Anything about this machine (wifi, battery, time, disk, memory, cpu, brightness, volume, installed apps) REQUIRES system_status or list_apps; never guess those values.",
         "- Only paths that exist are valid. If a tool reports that a path does not exist, retry with a path you found with find_files or list_all_directories.",
         "- You may read anywhere in the home folder except protected credential paths.",
         "- Writing only works for authorised paths; if refused, say so in one sentence and mention `nec policy allow-write <path>`.",

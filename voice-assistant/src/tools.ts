@@ -7,8 +7,10 @@ import { HOME, TMP_DIR, collapseHome, resolveUserPath } from "./paths.ts";
 import { audit, canRead, canWrite, isDenied, realPath } from "./policy.ts";
 import { ensureIndex, searchIndex, type DirIndex } from "./indexer.ts";
 import {
-    openApp, openUrl, setVolume, setMute, systemStatus, startTimer, listTimers, lockScreen, notify,
+    openApp, openPath, openUrl, setVolume, setMute, systemStatus, startTimer, listTimers, lockScreen, notify,
 } from "./actions.ts";
+import { loadApps, searchApps } from "./apps.ts";
+import type { InfoTopic } from "./systeminfo.ts";
 import type { Config } from "./config.ts";
 
 export type ToolName =
@@ -19,6 +21,9 @@ export type ToolName =
     | "write_file"
     | "search_text"
     | "open_app"
+    | "open_path"
+    | "create_directory"
+    | "list_apps"
     | "open_url"
     | "set_volume"
     | "set_mute"
@@ -342,6 +347,56 @@ export function toolSearchText(cfg: Config, args: { query: string; under?: strin
     return { ok: true, text: `${hits.length} match line(s) for "${query}":\n${hits.join("\n")}` };
 }
 
+/** Open a file or folder in the desktop's default application. */
+export function toolOpenPath(cfg: Config, args: { path: string }): ToolResult {
+    const target = realPath(args.path ?? "");
+    const check = canRead(target);
+    if (!check.ok) return { ok: false, text: `Cannot open ${relToHome(target)}: ${check.reason}` };
+    if (!existsSync(target)) return { ok: false, text: `${relToHome(target)} does not exist` };
+    return openPath(target);
+}
+
+/** Create a folder - only inside a path the user has authorised for writing. */
+export function toolCreateDirectory(cfg: Config, args: { path: string }): ToolResult {
+    const target = realPath(args.path ?? "");
+    if (!args.path?.trim()) return { ok: false, text: "Refused: no folder name given" };
+    if (existsSync(target)) {
+        return statSync(target).isDirectory()
+            ? { ok: true, path: relToHome(target), text: `${relToHome(target)} already exists.` }
+            : { ok: false, text: `${relToHome(target)} is a file, not a folder` };
+    }
+    // The folder does not exist yet, so check a file that would live inside it:
+    // that is what an allowlist glob like "~/notes/**" is meant to permit.
+    const check = canWrite(target).ok ? { ok: true as const } : canWrite(join(target, "placeholder"));
+    if (!check.ok) {
+        audit({ tool: "create_directory", ok: false, detail: check.reason ?? "denied", path: relToHome(target) });
+        return { ok: false, text: `Refused: ${check.reason}` };
+    }
+    try {
+        mkdirSync(target, { recursive: true });
+    } catch (err) {
+        return { ok: false, text: `Could not create ${relToHome(target)}: ${(err as Error).message}` };
+    }
+    audit({ tool: "create_directory", ok: true, detail: "created", path: relToHome(target) });
+    return { ok: true, path: relToHome(target), text: `Created folder ${relToHome(target)}.` };
+}
+
+/** Which applications are installed, optionally filtered. */
+export function toolListApps(cfg: Config, args: { query?: string; limit?: number }): ToolResult {
+    const limit = Math.min(Math.max(args.limit ?? 30, 1), 200);
+    const query = (args.query ?? "").trim();
+    const apps = query ? searchApps(query, limit) : loadApps().slice(0, limit);
+    const total = loadApps().length;
+    if (!apps.length) return { ok: true, text: `No installed application matches "${query}".` };
+    audit({ tool: "list_apps", ok: true, detail: `query="${query}" hits=${apps.length}` });
+    const shown = apps.slice(0, 10);
+    const more = apps.length > shown.length ? ` and ${apps.length - shown.length} more` : "";
+    return {
+        ok: true,
+        text: `${apps.length} of ${total} installed applications${query ? ` matching "${query}"` : ""}: ${shown.map((a) => a.name).join(", ")}${more}.`,
+    };
+}
+
 export function runTool(cfg: Config, name: string, args: Record<string, unknown>): ToolResult {
     const a = args ?? {};
     switch (name) {
@@ -367,6 +422,12 @@ export function runTool(cfg: Config, name: string, args: Record<string, unknown>
             const res = openApp(String(a.name ?? ""));
             return { ...res, path: String(a.name ?? "") };
         }
+        case "open_path":
+            return toolOpenPath(cfg, { path: String(a.path ?? "") });
+        case "create_directory":
+            return toolCreateDirectory(cfg, { path: String(a.path ?? "") });
+        case "list_apps":
+            return toolListApps(cfg, { query: a.query as string | undefined, limit: a.limit as number | undefined });
         case "open_url":
             return openUrl(String(a.url ?? ""));
         case "set_volume":
@@ -374,7 +435,7 @@ export function runTool(cfg: Config, name: string, args: Record<string, unknown>
         case "set_mute":
             return setMute(Boolean(a.muted ?? true));
         case "system_status":
-            return systemStatus();
+            return systemStatus((a.topic as InfoTopic | undefined) ?? "all");
         case "set_timer":
             return startTimer({ minutes: a.minutes as number | undefined, seconds: a.seconds as number | undefined, label: a.label as string | undefined });
         case "list_timers":
@@ -395,11 +456,14 @@ export const TOOL_SPEC = `Tools (JSON args):
 - read_file {"path": string, "maxBytes"?: number} — read a text file (authorisation enforced).
 - write_file {"path": string, "content": string} — only works for paths the user authorised.
 - search_text {"query": string, "under"?: string, "limit"?: number} — grep file contents.
-- open_app {"name": string} — launch an application (chrome, firefox, code, files, terminal, settings…).
+- open_app {"name": string} — launch any installed application by its spoken name.
+- open_path {"path": string} — open a file or folder in its default application.
+- create_directory {"path": string} — make a folder (only under an authorised write path).
+- list_apps {"query"?: string, "limit"?: number} — which applications are installed.
 - open_url {"url": string} — open a web address in the browser.
 - set_volume {"percent"?: number, "delta"?: number} — set or change volume; no args reads it.
 - set_mute {"muted": boolean} — mute or unmute sound.
-- system_status {} — battery, memory, load, temperature, uptime.
+- system_status {"topic"?: "all"|"battery"|"wifi"|"time"|"disk"|"memory"|"cpu"|"brightness"|"volume"|"machine"} — battery, wifi network and IP, clock, disk space, memory, load and temperature, brightness, volume.
 - set_timer {"minutes"?: number, "seconds"?: number, "label"?: string} — announce when time is up.
 - list_timers {} — which timers are running.
 - lock_screen {} — lock the session.

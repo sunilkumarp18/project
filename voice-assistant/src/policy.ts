@@ -171,15 +171,29 @@ export function audit(entry: AuditEntry): void {
 }
 
 export function allowWrite(path: string, cfg: Config): string[] {
-    const abs = realPath(path);
+    const trimmed = path.trim();
+    const abs = realPath(trimmed);
     if (isDenied(abs)) throw new Error(`${collapseHome(abs)} is on the protected list and can never be written`);
-    if (!cfg.policy.writeAllow.includes(collapseHome(abs))) cfg.policy.writeAllow.push(collapseHome(abs));
+    // A folder (written as "dir/" or an existing directory) authorises the whole tree:
+    // storing the bare path would only ever allow writing to the folder itself.
+    const isFolder = /[\/]$/.test(trimmed) || trimmed.endsWith("/**") ||
+        (existsSync(abs) && statSync(abs).isDirectory());
+    const entry = collapseHome(abs) + (isFolder ? "/**" : "");
+    if (!cfg.policy.writeAllow.includes(entry)) cfg.policy.writeAllow.push(entry);
     return cfg.policy.writeAllow;
 }
 
 export function revokeWrite(path: string, cfg: Config): string[] {
     const abs = realPath(path);
-    cfg.policy.writeAllow = cfg.policy.writeAllow.filter((e) => realPath(e) !== abs);
+    const matches = (entry: string) => {
+        const base = entry.replace(/\/\*\*$/, "");
+        try {
+            return realPath(base) === abs;
+        } catch {
+            return false;
+        }
+    };
+    cfg.policy.writeAllow = cfg.policy.writeAllow.filter((entry) => !matches(entry));
     return cfg.policy.writeAllow;
 }
 

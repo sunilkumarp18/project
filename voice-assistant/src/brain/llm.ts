@@ -45,7 +45,8 @@ export async function resolveBackend(cfg: Config): Promise<Backend | null> {
                 return {
                     kind: "openai",
                     baseUrl: base.replace(/\/$/, ""),
-                    model: cfg.llm.model || models[0] || "",
+                    // The server advertises its own alias; ignore a stale config name.
+                    model: models.includes(cfg.llm.model) ? cfg.llm.model : (models[0] ?? "necro"),
                     label: `local ${base}`,
                 };
             }
@@ -77,8 +78,10 @@ export async function resolveBackend(cfg: Config): Promise<Backend | null> {
             };
         }
     }
+    // A cloud key is only ever used when the user explicitly asked for "auto".
+    // provider "local" stays offline even if API keys exist in the environment.
     const groq = process.env.GROQ_API_KEY;
-    if (groq && cfg.llm.provider !== "anthropic") {
+    if (groq && cfg.llm.provider === "auto") {
         return {
             kind: "openai",
             baseUrl: "https://api.groq.com/openai/v1",
