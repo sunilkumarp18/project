@@ -3,6 +3,7 @@ import { transcribePcm, sttReady } from "./stt.ts";
 import { speak, ttsReady } from "./tts.ts";
 import { runTurn, describeCalls } from "../brain/agent.ts";
 import { parseCommand } from "../brain/rules.ts";
+import { logConversation } from "../log.ts";
 import type { Config } from "../config.ts";
 
 export interface WakeMatch {
@@ -100,7 +101,7 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
             opts.onStatus?.("listening");
             let utterance;
             try {
-                utterance = await mic.next({ waitMs: 2500, maxMs: 20 });
+                utterance = await mic.next({ waitMs: 2500 });
             } catch (err) {
                 if (stopping) break;
                 throw err;
@@ -108,13 +109,19 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
             if (!utterance) continue;
 
             const heard = transcribePcm(cfg, utterance.pcm);
-            if (!heard.text) continue;
+            if (!heard.text) {
+                if (opts.verbose) console.log("  (speech without words)");
+                continue;
+            }
 
             const now = Date.now();
             const inConversation = now < conversationUntil;
             const wake = extractWake(heard.text, words);
+            const log = cfg.logs?.conversationMaxBytes;
             if (!wake.hit && !inConversation) {
-                // Ordinary room conversation is not a command.
+                // Ordinary room conversation is not a command, but it is logged so the
+                // wake word can be tuned from real evidence.
+                logConversation({ heard: heard.text, accepted: false }, log);
                 continue;
             }
 
@@ -133,6 +140,7 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
             if (opts.verbose) console.log(`\n  you  › ${command}`);
 
             if (parseCommand(command)?.kind === "exit") {
+                logConversation({ heard: heard.text, accepted: true, command, answer: "Goodbye." }, cfg.logs?.conversationMaxBytes);
                 await speak(cfg, "Goodbye.");
                 break;
             }
@@ -143,6 +151,13 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
                 console.log(`  ↳ ${describeCalls(turn.calls).replace(/\n/g, "\n  ↳ ")}`);
             }
             console.log(`${cfg.name} › ${turn.answer}`);
+            logConversation({
+                heard: heard.text,
+                accepted: true,
+                command,
+                tools: turn.calls.map((c) => c.tool),
+                answer: turn.answer,
+            }, log);
 
             opts.onStatus?.(tts.ok ? "speaking" : "idle");
             await speak(cfg, turn.answer);

@@ -104,6 +104,8 @@ ExecStart=${process.execPath} ${CLI} __daemon
 Restart=on-failure
 RestartSec=5
 WorkingDirectory=${join(import.meta.dir, "..")}
+StandardOutput=append:${DAEMON_LOG}
+StandardError=append:${DAEMON_LOG}
 
 [Install]
 WantedBy=default.target

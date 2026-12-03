@@ -71,11 +71,12 @@ export interface Config {
     wake: WakeConfig;
     policy: PolicyConfig;
     index: { maxDepth: number; maxEntries: number; extraRoots: string[] };
+    logs: { conversationMaxBytes: number; changesMaxBytes: number };
 }
 
 export function defaultConfig(): Config {
     return {
-        name: "Nova",
+        name: "Necro",
         stt: {
             binary: join(DATA_DIR, "bin", "whisper-cli"),
             model: join(MODELS_DIR, "ggml-base.en.bin"),
@@ -107,7 +108,7 @@ export function defaultConfig(): Config {
         },
         wake: {
             enabled: true,
-            words: ["hey nova", "hi nova", "okay nova", "nova", "jarvis"],
+            words: ["hey necro", "hi necro", "okay necro", "necro", "jarvis"],
             conversationMs: 8000,
             ack: true,
         },
@@ -120,6 +121,10 @@ export function defaultConfig(): Config {
             maxDepth: 4,
             maxEntries: 20000,
             extraRoots: [],
+        },
+        logs: {
+            conversationMaxBytes: 256 * 1024,
+            changesMaxBytes: 512 * 1024,
         },
     };
 }

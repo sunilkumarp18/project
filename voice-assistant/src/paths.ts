@@ -21,6 +21,10 @@ export const INDEX_FILE = join(DATA_DIR, "index.json");
 export const AUDIT_FILE = join(DATA_DIR, "audit.jsonl");
 export const LOG_FILE = join(DATA_DIR, "assistant.log");
 export const TMP_DIR = join(DATA_DIR, "tmp");
+/** What the assistant heard and answered (size-capped, rewritten when full). */
+export const CONVERSATION_LOG = join(DATA_DIR, "conversation.log");
+/** Changes and commands run against the project (size-capped, tail -f friendly). */
+export const CHANGES_LOG = join(DATA_DIR, "changes.log");
 
 export const WHISPER_BIN = join(BIN_DIR, "whisper-cli");
 export const PIPER_BIN = join(VOICES_DIR, "..", "piper", "piper");

@@ -3,17 +3,17 @@ import { createInterface } from "node:readline/promises";
 import { existsSync } from "node:fs";
 import { stdin, stdout } from "node:process";
 import { loadConfig, saveConfig, configPath, type Config } from "./config.ts";
-import { HOME, RUNTIME_DIR, INDEX_FILE, AUDIT_FILE } from "./paths.ts";
+import { HOME, RUNTIME_DIR, INDEX_FILE, AUDIT_FILE, CONVERSATION_LOG, CHANGES_LOG } from "./paths.ts";
 import { describePolicy, allowRead, allowWrite, revokeRead, revokeWrite, setPolicy } from "./policy.ts";
 import { buildIndex, ensureIndex, loadIndex, indexAgeHours } from "./indexer.ts";
 import { runTurn, describeCalls } from "./brain/agent.ts";
 import { parseCommand } from "./brain/rules.ts";
 import { resolveBackend } from "./brain/llm.ts";
 import { serverUp, startServer, stopServer, SERVER_URL, serverBinary, modelFile, ensureLocalBrain } from "./brain/server.ts";
-import { recordUtterance, detectPlayer, micAvailable } from "./voice/audio.ts";
+import { MicStream, recordUtterance, detectPlayer, micAvailable } from "./voice/audio.ts";
 import { transcribePcm, sttReady } from "./voice/stt.ts";
 import { speak, ttsReady } from "./voice/tts.ts";
-import { runVoiceLoop } from "./voice/listener.ts";
+import { runVoiceLoop, extractWake } from "./voice/listener.ts";
 import {
     daemonStatus, startDaemon, stopDaemon, enableService, disableService, serviceInstalled, DAEMON_LOG,
 } from "./daemon.ts";
@@ -23,13 +23,15 @@ const cfgPath = configPath;
 function usage(): void {
     console.log(`nec — local voice assistant
 
-  nec                    always-listening mode: say "hey nova, ..." (Ctrl+C to stop)
+  nec                    always-listening mode: say "hey necro, ..." (Ctrl+C to stop)
   nec listen             same as above
   nec push               press-to-talk: one command without the wake word
   nec ask "question"     one request, no microphone  [--speak]
   nec chat               text conversation loop
   nec say "text"         speak out loud
   nec daemon start|stop|status|enable|disable   background service
+  nec test-mic           record a few seconds and show what was heard (microphone check)
+  nec logs               paths of the conversation and change logs
   nec index [--rebuild]  rebuild the directory index
   nec policy             show what may be read and written
   nec policy allow-write <path>      authorise one file (or a folder with a trailing /)
@@ -71,6 +73,27 @@ async function voiceMode(cfg: Config, opts: { verbose: boolean; daemon: boolean 
     await runVoiceLoop(cfg, { verbose: opts.verbose });
 }
 
+async function testMic(cfg: Config): Promise<void> {
+    if (!micAvailable()) {
+        console.error("! no microphone found by arecord");
+        process.exit(1);
+    }
+    const mic = new MicStream(cfg);
+    mic.start();
+    console.log("  listening for up to 8s — say something…");
+    const utterance = await mic.next({ waitMs: 8000 });
+    mic.stop();
+    if (!utterance) {
+        console.log("  nothing crossed the speech threshold (check the input device and voice.silenceDb)");
+        return;
+    }
+    const heard = transcribePcm(cfg, utterance.pcm);
+    const wake = extractWake(heard.text, cfg.wake.words);
+    console.log(`  captured ${Math.round(utterance.durationMs)} ms`);
+    console.log(`  heard:   ${JSON.stringify(heard.text)}`);
+    console.log(`  wake:    ${wake.hit ? "yes" : "no"}   command: ${JSON.stringify(wake.command)}`);
+}
+
 async function pushToTalk(cfg: Config): Promise<void> {
     const ready = sttReady(cfg);
     if (!ready.ok) {
@@ -80,7 +103,7 @@ async function pushToTalk(cfg: Config): Promise<void> {
     await ensureIndex(cfg, 12);
     await ensureLocalBrain(cfg);
     process.stdout.write("  listening…  ");
-    const utterance = await recordUtterance(cfg, { waitMs: 8000, maxMs: 20 });
+    const utterance = await recordUtterance(cfg, { waitMs: 8000 });
     process.stdout.write("\r\x1b[K");
     if (!utterance) {
         console.log("  heard nothing.");
@@ -282,6 +305,21 @@ async function main(): Promise<void> {
         case "daemon":
             daemonCommand(cfg, args);
             return;
+        case "test-mic":
+        case "mic":
+            await testMic(cfg);
+            return;
+        case "logs": {
+            console.log(`conversation  ${CONVERSATION_LOG}`);
+            console.log(`changes       ${CHANGES_LOG}`);
+            console.log(`\nwatch them with:  tail -f ${CONVERSATION_LOG}`);
+            console.log(`                  tail -f ${CHANGES_LOG}`);
+            console.log(
+                `limits:    ${Math.round(cfg.logs.conversationMaxBytes / 1024)} KB conversation, ` +
+                `${Math.round(cfg.logs.changesMaxBytes / 1024)} KB changes (rewritten when full)`,
+            );
+            return;
+        }
         case "brain": {
             const sub = args[0] ?? "status";
             if (sub === "start") {

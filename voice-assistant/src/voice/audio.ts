@@ -1,5 +1,7 @@
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import {
+    closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { TMP_DIR } from "../paths.ts";
 import type { Config } from "../config.ts";
@@ -11,22 +13,7 @@ const FRAME_MS = 20;
 const FRAME_BYTES = (RATE * FRAME_MS) / 1000 * CHANNELS * BYTES_PER_SAMPLE; // 640
 const PREROLL_FRAMES = 15;
 const RECORDER_PID_FILE = join(TMP_DIR, "recorder.pid");
-
-/**
- * A recorder orphaned by a hard kill keeps the microphone busy forever. Before
- * opening a stream, stop any recorder this project left behind.
- */
-function reclaimRecorder(): void {
-    try {
-        const pid = Number(readFileSync(RECORDER_PID_FILE, "utf8").trim());
-        if (!Number.isFinite(pid) || pid <= 1) return;
-        const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
-        if (cmdline.includes("arecord") || cmdline.includes("pw-cat")) {
-            process.kill(pid, "SIGTERM");
-        }
-    } catch { /* nothing to reclaim */ }
-    try { unlinkSync(RECORDER_PID_FILE); } catch { /* ignore */ }
-}
+const STREAM_FILE = join(TMP_DIR, "stream.pcm");
 
 export interface Utterance {
     pcm: Buffer;
@@ -79,40 +66,70 @@ export function pcmToWav(pcm: Buffer, rate = RATE): Buffer {
 }
 
 /**
- * A single long-lived microphone capture. Audio is read from arecord's stdout and
- * kept as a rolling buffer, so starts of sentences that happen while the previous
- * answer was being spoken are not lost.
+ * A recorder orphaned by a hard kill keeps the microphone busy forever. Before
+ * opening a stream, stop any recorder this project left behind.
+ */
+function reclaimRecorder(): void {
+    try {
+        const pid = Number(readFileSync(RECORDER_PID_FILE, "utf8").trim());
+        if (!Number.isFinite(pid) || pid <= 1) return;
+        const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+        if (cmdline.includes("arecord") || cmdline.includes("pw-cat")) process.kill(pid, "SIGTERM");
+    } catch { /* nothing to reclaim */ }
+    try { unlinkSync(RECORDER_PID_FILE); } catch { /* ignore */ }
+}
+
+/**
+ * One long-lived microphone capture. Audio is written by arecord to a temp file
+ * and read incrementally here: reading a child's stdout through a pipe was
+ * unreliable on this machine (it delivered almost nothing), while a file always
+ * grows in real time.
  */
 export class MicStream {
-    private child: ChildProcessWithoutNullStreams | null = null;
+    private child: ChildProcess | null = null;
     private pcm: Buffer = Buffer.alloc(0);
     private dbs: number[] = [];
     private pending: Buffer = Buffer.alloc(0);
+    private readOffset = 0;
     private stderr = "";
 
     constructor(private cfg: Config) {}
 
     start(): void {
-        const recorder = this.cfg.voice.recorder || "arecord";
-        const args = recorder.endsWith("arecord")
-            ? ["-q", "-t", "raw", "-f", "S16_LE", "-r", String(RATE), "-c", String(CHANNELS), "-"]
-            : ["--record", "--format", "s16", "--rate", String(RATE), "--channels", String(CHANNELS), "-"];
         if (!existsSync(TMP_DIR)) mkdirSync(TMP_DIR, { recursive: true });
         reclaimRecorder();
-        const child = spawn(recorder, args, { stdio: ["ignore", "pipe", "pipe"] });
-        if (child.pid) writeFileSync(RECORDER_PID_FILE, String(child.pid));
-        child.stdout.on("data", (chunk: Buffer) => this.consume(chunk));
-        child.stderr.on("data", (chunk: Buffer) => {
+        try { unlinkSync(STREAM_FILE); } catch { /* ignore */ }
+        const recorder = this.cfg.voice.recorder || "arecord";
+        const args = recorder.endsWith("arecord")
+            ? ["-q", "-t", "raw", "-f", "S16_LE", "-r", String(RATE), "-c", String(CHANNELS), STREAM_FILE]
+            : ["--record", "--format", "s16", "--rate", String(RATE), "--channels", String(CHANNELS), STREAM_FILE];
+        const child = spawn(recorder, args, { stdio: ["ignore", "ignore", "pipe"] });
+        child.stderr?.on("data", (chunk: Buffer) => {
             this.stderr = (this.stderr + chunk.toString()).slice(-2000);
         });
-        child.once("error", (err) => {
-            this.stderr = `${this.stderr}\n${err.message}`;
-        });
-        this.child = child as ChildProcessWithoutNullStreams;
+        if (child.pid) writeFileSync(RECORDER_PID_FILE, String(child.pid));
+        this.child = child;
+        this.readOffset = 0;
     }
 
-    private consume(chunk: Buffer): void {
-        this.pending = this.pending.length ? Buffer.concat([this.pending, chunk]) : chunk;
+    /** Pull whatever arecord has written since the last call. */
+    private pull(): void {
+        let size = 0;
+        try {
+            size = statSync(STREAM_FILE).size;
+        } catch {
+            return;
+        }
+        if (size <= this.readOffset) return;
+        const fd = openSync(STREAM_FILE, "r");
+        try {
+            const chunk = Buffer.alloc(size - this.readOffset);
+            readSync(fd, chunk, 0, chunk.length, this.readOffset);
+            this.readOffset = size;
+            this.pending = this.pending.length ? Buffer.concat([this.pending, chunk]) : chunk;
+        } finally {
+            closeSync(fd);
+        }
         while (this.pending.length >= FRAME_BYTES) {
             const frame = Buffer.from(this.pending.subarray(0, FRAME_BYTES));
             this.pcm = this.pcm.length ? Buffer.concat([this.pcm, frame]) : frame;
@@ -121,7 +138,7 @@ export class MicStream {
         }
     }
 
-    /** Drop everything currently buffered (used after speaking, so we do not hear ourselves). */
+    /** Drop everything currently buffered (e.g. after speaking, so we do not hear ourselves). */
     flush(): void {
         this.pcm = Buffer.alloc(0);
         this.dbs = [];
@@ -129,15 +146,14 @@ export class MicStream {
     }
 
     private trimTo(frame: number): void {
-        const bytes = Math.max(0, Math.min(frame, this.dbs.length)) * FRAME_BYTES;
-        this.pcm = this.pcm.subarray(bytes);
-        this.dbs = this.dbs.slice(Math.min(frame, this.dbs.length));
-        // Detach the view when the buffer has grown large, so memory does not creep.
+        const frames = Math.max(0, Math.min(frame, this.dbs.length));
+        this.pcm = this.pcm.subarray(frames * FRAME_BYTES);
+        this.dbs = this.dbs.slice(frames);
         if (this.pcm.length > 512 * 1024) this.pcm = Buffer.from(this.pcm);
     }
 
     private calibrate(): number {
-        const sample = this.dbs.slice(-60).filter((db) => db > -110).sort((a, b) => a - b);
+        const sample = this.dbs.slice(-80).filter((db) => db > -110).sort((a, b) => a - b);
         const floor = sample.length ? sample[Math.floor(sample.length / 2)] : -45;
         return Math.max(-55, Math.min(-18, floor + 7));
     }
@@ -145,19 +161,22 @@ export class MicStream {
     /** Wait for one spoken utterance and return its PCM. */
     async next(opts: SegmentOptions = {}): Promise<Utterance | null> {
         const waitMs = opts.waitMs ?? (this.cfg.voice.waitSeconds ?? 8) * 1000;
-        const maxMs = opts.maxMs ?? (this.cfg.voice.maxSeconds ?? 20) * 1000;
+        // Guard against a caller passing seconds where milliseconds are expected.
+        const maxMs = Math.max(1000, opts.maxMs ?? (this.cfg.voice.maxSeconds ?? 20) * 1000);
         const hangover = Math.ceil((opts.hangoverMs ?? this.cfg.voice.hangoverMs ?? 850) / FRAME_MS);
         const minSpeech = opts.minSpeechFrames ?? 12;
 
-        // Collect a little room tone so the threshold is meaningful right after a flush.
+        // Collect some room tone so the threshold means something right after a flush.
         const calibDeadline = Date.now() + 1200;
         while (this.cfg.voice.silenceDb == null && this.dbs.length < 25 && Date.now() < calibDeadline) {
             await Bun.sleep(30);
+            this.pull();
         }
 
         const threshold = this.cfg.voice.silenceDb ?? this.calibrate();
-        const scanFrom = this.dbs.length;
-        let scan = scanFrom;
+        const dbg = process.env.NEC_DEBUG_MIC === "1";
+        if (dbg) console.error(`[mic] threshold=${threshold.toFixed(1)} frames=${this.dbs.length} bytes=${this.pcm.length}`);
+        let scan = this.dbs.length;
         let speechStart = -1;
         let speechFrames = 0;
         let run = 0;
@@ -166,8 +185,9 @@ export class MicStream {
 
         while (this.child) {
             await Bun.sleep(25);
-            if (this.child.exitCode !== null && this.pcm.length === 0) {
-                throw new Error(`microphone stream stopped${this.stderr ? `: ${this.stderr.split("\n").pop()}` : ""}`);
+            this.pull();
+            if (this.child.exitCode !== null && this.readOffset === 0 && this.stderr) {
+                throw new Error(`microphone stream stopped: ${this.stderr.split("\n").filter(Boolean).pop()}`);
             }
 
             for (; scan < this.dbs.length; scan++) {
@@ -193,9 +213,15 @@ export class MicStream {
 
             const elapsed = Date.now() - started;
             const finished = speechStart >= 0 && silenceRun >= hangover;
+            if (dbg && speechStart >= 0 && scan % 25 === 0) {
+                console.error(`[mic] scan=${scan} speechStart=${speechStart} speechFrames=${speechFrames} silence=${silenceRun}`);
+            }
             if (!finished && elapsed < maxMs && (speechStart >= 0 || elapsed < waitMs)) continue;
 
-            if (speechStart < 0) return null;
+            if (speechStart < 0) {
+                if (dbg) console.error(`[mic] no speech after ${elapsed}ms (frames=${this.dbs.length})`);
+                return null;
+            }
             const startFrame = Math.max(0, speechStart - PREROLL_FRAMES);
             const endFrame = Math.max(startFrame + 1, scan - Math.round(hangover / 2));
             const from = startFrame * FRAME_BYTES;
@@ -203,6 +229,7 @@ export class MicStream {
             const pcm = Buffer.from(this.pcm.subarray(from, to));
             this.trimTo(endFrame);
             const durationMs = (pcm.length / (RATE * BYTES_PER_SAMPLE)) * 1000;
+            if (dbg) console.error(`[mic] utterance ${Math.round(durationMs)}ms speechFrames=${speechFrames} start=${startFrame} end=${endFrame}`);
             if (speechFrames < minSpeech || durationMs < 300) return null;
             return { pcm, durationMs };
         }
@@ -211,17 +238,16 @@ export class MicStream {
 
     stop(): void {
         reclaimRecorder();
-        if (!this.child) return;
-        try {
-            this.child.kill("SIGTERM");
-        } catch { /* already gone */ }
-        this.child = null;
+        if (this.child) {
+            try { this.child.kill("SIGTERM"); } catch { /* already gone */ }
+            this.child = null;
+        }
+        try { unlinkSync(STREAM_FILE); } catch { /* ignore */ }
     }
 }
 
 /** Record a single utterance with a short-lived stream (press-to-talk). */
 export async function recordUtterance(cfg: Config, opts: SegmentOptions & { signal?: AbortSignal } = {}): Promise<Utterance | null> {
-    if (!existsSync(TMP_DIR)) mkdirSync(TMP_DIR, { recursive: true });
     const mic = new MicStream(cfg);
     mic.start();
     const aborted = () => opts.signal?.aborted === true;

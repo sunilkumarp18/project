@@ -8,8 +8,8 @@ Speech recognition, speech synthesis and the language model are all local — no
 file contents leave the computer.
 
 ```
-you  › hey nova, how is my laptop doing
-Nova › System: battery 100 percent (full), load 0.83, memory 43 percent used.
+you  › hey necro, how is my laptop doing
+Necro › System: battery 100 percent (full), load 0.83, memory 43 percent used.
 ```
 
 ## How you use it
@@ -22,22 +22,22 @@ Say a wake word, then your request in one breath:
 
 | You say | What happens |
 | --- | --- |
-| "hey nova, how is my laptop doing" | battery, memory, load, temperature, uptime |
-| "nova, open my browser" / "open youtube.com" | launches the app, or the page in the browser |
-| "nova, turn it down a bit" / "set the volume to 40" | changes the system volume |
-| "nova, mute" | mutes sound |
-| "nova, remind me in ten minutes" | speaks a reminder when the time is up |
-| "nova, lock the screen" | locks the session |
-| "nova, find files named invoice" | searches the file system |
-| "nova, read the readme in voice assistant" | reads a file (inside the read roots) |
-| "nova, write buy milk to notes/todo.md" | writes, if that file is authorised |
-| "nova, how many directories do you know" | the directory index |
+| "hey necro, how is my laptop doing" | battery, memory, load, temperature, uptime |
+| "necro, open my browser" / "open youtube.com" | launches the app, or the page in the browser |
+| "necro, turn it down a bit" / "set the volume to 40" | changes the system volume |
+| "necro, mute" | mutes sound |
+| "necro, remind me in ten minutes" | speaks a reminder when the time is up |
+| "necro, lock the screen" | locks the session |
+| "necro, find files named invoice" | searches the file system |
+| "necro, read the readme in voice assistant" | reads a file (inside the read roots) |
+| "necro, write buy milk to notes/todo.md" | writes, if that file is authorised |
+| "necro, how many directories do you know" | the directory index |
 
 After an answer it keeps listening for about eight seconds, so you can follow up without
 repeating the wake word. Anything else it hears in the room is ignored unless it starts
 with a wake word.
 
-Wake words: `hey nova`, `hi nova`, `okay nova`, `nova`, `jarvis` — edit `wake.words` in the
+Wake words: `hey necro`, `hi necro`, `okay necro`, `necro`, `jarvis` — edit `wake.words` in the
 config to change them.
 
 Other ways in:
@@ -57,11 +57,35 @@ nec daemon start      # run in the background now (log: ~/.local/share/voice-ass
 nec daemon status
 nec daemon stop
 nec daemon enable     # install a systemd user unit and start it at every login
+nec test-mic          # record a few seconds and show exactly what was heard
 nec daemon disable    # remove the unit
 ```
 
 The service keeps one microphone stream open and handles wake words; `nec daemon enable`
 is what makes it behave like Siri — always there, no terminal.
+
+## Logs
+
+Two size-capped logs, both safe to watch live:
+
+```bash
+tail -f ~/.local/share/voice-assistant/conversation.log   # what Necro heard and answered
+tail -f ~/.local/share/voice-assistant/changes.log        # commands run against it, with output
+```
+
+`conversation.log` gets one block per utterance: `HEARD` (the raw transcription), `COMMAND`
+with the tools that ran, and `ANSWER`. Speech that is ignored (no wake word) is logged as
+`(ignored)` so the wake word can be tuned from real evidence.
+
+`changes.log` is written by `scripts/logged.sh`, which records a command and its output:
+
+```bash
+scripts/logged.sh "restart the service" systemctl --user restart nec.service
+```
+
+Both cap themselves: when an entry would push the file past its limit (256 KB conversation,
+512 KB changes by default, `logs.*MaxBytes` in the config) the same file is rewritten from
+scratch rather than growing forever. `nec logs` prints the paths and limits.
 
 ## Install
 
@@ -106,8 +130,9 @@ nec policy                                 # show the current rules
 
 ```jsonc
 {
-  "name": "Nova",
-  "wake": { "enabled": true, "words": ["hey nova", "nova", "jarvis"], "conversationMs": 8000, "ack": true },
+  "name": "Necro",
+  "wake": { "enabled": true, "words": ["hey necro", "necro", "jarvis"], "conversationMs": 8000, "ack": true },
+  "logs": { "conversationMaxBytes": 262144, "changesMaxBytes": 524288 },
   "stt": { "model": ".../ggml-base.en.bin", "language": "en", "threads": 8 },
   "tts": { "voice": ".../en_US-lessac-medium.onnx", "player": "auto", "enabled": true },
   "llm": { "provider": "auto", "baseUrl": "", "model": "qwen2.5-1.5b-instruct" },
