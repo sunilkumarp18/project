@@ -60,6 +60,12 @@ export interface WakeConfig {
     conversationMs: number;
     /** Say "Yes?" when only the wake word was heard. */
     ack: boolean;
+    /** Stay in the conversation after an answer, so no wake word is needed again. */
+    chain: boolean;
+    /** Silence in the chain before Necro asks whether there is anything else. */
+    chainIdleMs: number;
+    /** How long Necro waits for that answer before it ends the chain politely. */
+    chainPromptWaitMs: number;
 }
 
 export interface Config {
@@ -87,8 +93,9 @@ export function defaultConfig(): Config {
         },
         tts: {
             binary: join(DATA_DIR, "piper", "piper"),
-            // A British/Scottish female voice: Necro's lead. `nec voice <name>` switches it.
-            voice: join(VOICES_DIR, "en_GB-cori-high.onnx"),
+            // A clear British female voice: Necro's lead. `nec voice <name>` switches it
+            // (cori is the warmer one, alba the Scottish one).
+            voice: join(VOICES_DIR, "en_GB-jenny_dioco-medium.onnx"),
             speaker: 0,
             player: "auto",
             enabled: true,
@@ -120,6 +127,11 @@ export function defaultConfig(): Config {
             ],
             conversationMs: 8000,
             ack: true,
+            // "make a folder, now put files in it": one wake word, then a chain of
+            // requests. Ten seconds of silence is the cue to ask if there is more.
+            chain: true,
+            chainIdleMs: 10000,
+            chainPromptWaitMs: 7000,
         },
         policy: {
             readRoots: ["~"],

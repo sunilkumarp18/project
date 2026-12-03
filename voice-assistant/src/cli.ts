@@ -19,6 +19,7 @@ import { MicStream, recordUtterance, detectPlayer, micAvailable } from "./voice/
 import { transcribePcm, sttReady, whisperModel } from "./voice/stt.ts";
 import { speak, ttsReady, ttsVoice, installedVoices } from "./voice/tts.ts";
 import { runVoiceLoop, extractWake } from "./voice/listener.ts";
+import { learnDaily, learnIfDue, memoryReport, rememberFact } from "./memory.ts";
 import {
     daemonStatus, startDaemon, stopDaemon, enableService, disableService, serviceInstalled, DAEMON_LOG,
 } from "./daemon.ts";
@@ -34,7 +35,8 @@ function usage(): void {
   nec ask "question"     one request, no microphone  [--speak]
   nec chat               text conversation loop
   nec say "text"         speak out loud
-  nec voice [name]       list the installed voices, or switch to one (alba, cori, lessac)
+  nec voice [name]       list the installed voices, or switch to one (jenny, cori, alba, lessac)
+  nec memory [learn|note "text"]   what Necro remembers; learn runs the daily look-around now
   nec daemon start|stop|status|enable|disable   background service
   nec test-mic           record a few seconds and show what was heard (microphone check)
   nec logs               paths of the conversation and change logs
@@ -92,6 +94,8 @@ function printTurn(cfg: Config, turn: { answer: string; calls: Array<{ tool: str
 async function voiceMode(cfg: Config, opts: { verbose: boolean; daemon: boolean }): Promise<void> {
     await ensureIndex(cfg, 12);
     if (opts.verbose) banner(cfg);
+    const learned = learnIfDue(cfg);
+    if (learned) console.log(`  memory: ${learned.text}`);
     const brain = await ensureLocalBrain(cfg, opts.verbose);
     if (opts.verbose && brain === "missing") {
         console.log("  no local model installed — using the offline command parser (run `nec setup`)\n");
@@ -233,7 +237,7 @@ function voiceCommand(cfg: Config, args: string[]): void {
             return;
         }
         for (const voice of voices) {
-            const note = voice.ready ? "" : "   (needs a newer Piper — not usable)";
+            const note = voice.ready ? "" : "   (incomplete download — not usable)";
             console.log(`  ${voice.active ? "*" : " "} ${voice.file.padEnd(26)} ${voice.label}${note}`);
         }
         console.log("\nswitch with: nec voice cori");
@@ -246,13 +250,33 @@ function voiceCommand(cfg: Config, args: string[]): void {
         process.exit(1);
     }
     if (!hit.ready) {
-        console.error(`! ${hit.label} needs a newer Piper than the bundled 2023 build, so it would be silent.`);
-        console.error("  nec voice cori    # the British voice that works today");
+        console.error(`! ${hit.file} is not usable (a partial download or a missing .json).`);
+        console.error("  nec voice jenny   # the clear British voice");
         process.exit(1);
     }
     cfg.tts.voice = hit.path;
     saveConfig(cfg);
     console.log(`voice: ${hit.label}  (${hit.file})`);
+}
+
+function memoryCommand(cfg: Config, args: string[]): void {
+    const sub = (args[0] ?? "show").toLowerCase();
+    if (sub === "learn") {
+        const res = learnDaily(cfg);
+        console.log(res.text);
+        return;
+    }
+    if (sub === "note") {
+        const text = args.slice(1).join(" ").trim();
+        if (!text) {
+            console.error('usage: nec memory note "the user keeps their notes in ~/notes"');
+            process.exit(1);
+        }
+        rememberFact(text);
+        console.log(`remembered: ${text}`);
+        return;
+    }
+    console.log(memoryReport());
 }
 
 async function doctor(cfg: Config): Promise<void> {
@@ -354,6 +378,9 @@ async function main(): Promise<void> {
         }
         case "voice":
             voiceCommand(cfg, args);
+            return;
+        case "memory":
+            memoryCommand(cfg, args);
             return;
         case "index": {
             const built = buildIndex(cfg);

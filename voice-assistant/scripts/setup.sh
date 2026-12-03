@@ -6,10 +6,10 @@ set -euo pipefail
 RT="${VOICE_ASSISTANT_HOME:-$HOME/.local/share/voice-assistant}"
 WHISPER_MODEL="${WHISPER_MODEL:-ggml-small.en.bin}"
 WHISPER_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$WHISPER_MODEL"
-# A British female lead, 22 kHz. Voices whose phoneme map uses multi-codepoint symbols
-# (Alba, Jenny, VCTK) need a newer Piper than the bundled 2023 build and are skipped.
-VOICE_NAME="${VOICE_NAME:-en_GB-cori-high}"
-VOICE_PATH="${VOICE_PATH:-en/en_GB/cori/high}"
+# The clear British female lead, 22 kHz. `VOICE_NAME=en_GB-cori-high VOICE_PATH=en/en_GB/cori/high`
+# (or alba: en/en_GB/alba/medium) installs a different one.
+VOICE_NAME="${VOICE_NAME:-en_GB-jenny_dioco-medium}"
+VOICE_PATH="${VOICE_PATH:-en/en_GB/jenny_dioco/medium}"
 PIPER_URL="https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz"
 LLM_MODEL="${LLM_MODEL:-qwen2.5-1.5b-instruct-q4_k_m.gguf}"
 LLM_URL="https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/$LLM_MODEL"
@@ -54,7 +54,7 @@ if [ ! -x "$RT/piper/piper" ]; then
 fi
 
 if [ ! -s "$RT/voices/$VOICE_NAME.onnx" ]; then
-  say "downloading voice $VOICE_NAME (~110 MB)"
+  say "downloading voice $VOICE_NAME (~63 MB)"
   curl -fL --progress-bar -o "$RT/voices/$VOICE_NAME.onnx.part" \
     "https://huggingface.co/rhasspy/piper-voices/resolve/main/$VOICE_PATH/$VOICE_NAME.onnx"
   curl -fsSL -o "$RT/voices/$VOICE_NAME.onnx.json" \

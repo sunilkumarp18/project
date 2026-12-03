@@ -40,9 +40,28 @@ Say a wake word, then your request in one breath:
 | "necro, write buy milk to notes/todo.md" | writes, if that file is authorised |
 | "necro, how many directories do you know" | the directory index |
 
-After an answer it keeps listening for about eight seconds, so you can follow up without
-repeating the wake word. Anything else it hears in the room is ignored unless it starts
-with a wake word.
+After an answer it stays in the conversation: keep talking and no wake word is needed
+again. Anything else it hears in the room is ignored unless it starts with a wake word or
+you are in that chain.
+
+```
+you  › necro, create a folder called reports in workspace
+nec  › I've created a folder called reports in your workspace.
+you  › now create some files in it                 (no wake word needed)
+nec  › I've created notes.md in your reports folder.
+you  › create a file in it called march
+nec  › I've created march in your reports folder.
+... 10 seconds of silence ...
+nec  › Anything else?
+you  › no
+nec  › Right, I'll be here if you need me.          (back to listening for "necro")
+```
+
+Ten seconds of silence (`wake.chainIdleMs`) makes Necro ask whether there is anything
+else, and "no", "that's all" or "nothing else" ends the chain politely without stopping
+the assistant. "it", "there" and "that folder" always mean the folder just made or listed.
+Saying "necro, stop" dismisses it completely; just "stop" inside a chain only ends the
+chain. `wake.chain: false` restores the old fixed eight-second window.
 
 Wake words: `hey necro`, `hi necro`, `okay necro`, `necro`, `jarvis`, plus the mishearings
 it actually produces (`negra`, `neckra`, `nekro`, `inacro`). Names are also compared by
@@ -107,7 +126,7 @@ actually present in `~/.local/share/voice-assistant/models`:
 | --- | --- | --- |
 | Understanding free-form phrasing | `qwen2.5-3b-instruct-q4_k_m.gguf` (2.0 GB) | `qwen2.5-1.5b-instruct` (1.1 GB) |
 | Speech to text | `ggml-small.en.bin` (466 MB) | `ggml-base.en.bin` (142 MB) |
-| Speech output | Piper `en_GB-cori-high` (British female, 22 kHz) | `en_US-lessac-high` |
+| Speech output | Piper `en_GB-jenny_dioco-medium` (British female, clear, 22 kHz) | `en_GB-cori-high`, `en_US-lessac-high` |
 
 A half-downloaded model is ignored (each file has a minimum size), so the assistant keeps
 working while a download is in progress. `nec model` shows what is installed and what is in
@@ -125,19 +144,44 @@ wake-word acknowledgements vary ("Yes?", "Mm-hm?", "I'm listening.", "Go ahead."
 ```bash
 scripts/fetch-models.sh        # resumable: 3B brain + small.en speech model
 nec model                      # what is installed vs in use
-nec voice                      # installed voices; `nec voice cori` switches
+nec voice                      # installed voices; `nec voice cori` / `alba` switches
 ```
 
-The voice is a British female one (Cori), at 22 kHz, with slightly slower pacing and a beat
-between sentences. `NEC_VOICE=lessac nec say "hello"` speaks one line in another installed
-voice without changing the settings. Voices whose phoneme map uses multi-codepoint symbols
-(Alba the Scottish voice, Jenny, VCTK) need a newer Piper than the bundled 2023 build, so
-they are skipped rather than half-working.
+The lead voice is Jenny (`en_GB-jenny_dioco-medium`): a clear British female at 22 kHz,
+spoken a touch slower than natural with a small beat between sentences. `nec voice cori`
+switches to the warmer Cori, `nec voice alba` to the Scottish voice, and
+`NEC_VOICE=lessac nec say "hello"` speaks one line in another voice without changing the
+settings.
+
+Newer British voices (Jenny, Alba, VCTK) ship a phoneme map with multi-codepoint symbols
+(`aɪ`, `aʊ`), which the bundled 2023 Piper refuses outright. Since Piper feeds one code
+point at a time and those single-code-point entries are in the map too, `nec` writes a
+copy of the voice config without the multi-codepoint keys (`*.nec.json`, next to the
+model, made once) and loads that with `--config`. That is what makes Jenny and Alba
+speak instead of failing on the first sentence.
 
 Only clear requests need the language model at all: opening apps and files, machine facts
 (wifi, battery, clock, disk, brightness, volume), timers, volume and file work are handled
 by a deterministic parser that reads the same local tools. That is what makes those answers
 exact and immediate rather than a model's guess.
+
+## What it remembers
+
+Necro keeps its own notebook in `~/.local/share/voice-assistant/memory.json`: every folder
+and file it creates is written down the moment it is created, and once a day it looks
+around the authorised folders, notes what is new, and records a line in a daily journal.
+The notebook is read back into the prompt, so it can answer "what did you make today?" and
+knows the folder "it" refers to. Nothing leaves the laptop, and entries for things you
+deleted are dropped at the next look-around.
+
+```bash
+nec memory                 # what it made, what it noticed, its daily notes
+nec memory learn           # run the daily look-around now
+nec memory note "the user keeps invoices in ~/workspace/reports"
+```
+
+`nec memory note` is how you teach it a fact about yourself; those lines stay in the
+notebook and are read at every turn.
 
 ## Install
 
@@ -205,11 +249,12 @@ longer `wake.words` phrase. If speech is missed, lower it.
 ```
 bin/nec                launcher (finds bun, runs src/cli.ts)
 src/cli.ts             commands, push-to-talk, ask/chat/say, doctor
-src/voice/listener.ts  wake word, conversation window, voice loop
+src/voice/listener.ts  wake word, follow-up chain, "anything else?", voice loop
 src/voice/audio.ts     continuous microphone stream and voice activity detection
 src/voice/stt.ts       whisper.cpp transcription
 src/voice/tts.ts       Piper speech
 src/brain/agent.ts     tool-calling loop and prompt
+src/memory.ts          the notebook: places it made, daily look-around, prompt block
 src/brain/rules.ts     offline intent parser for common phrases
 src/brain/llm.ts       llama.cpp / OpenAI / Anthropic backends
 src/brain/server.ts    local model lifecycle

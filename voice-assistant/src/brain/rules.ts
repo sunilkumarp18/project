@@ -15,6 +15,12 @@ export type Parsed =
  */
 let lastFile: string | null = null;
 
+/**
+ * The folder Necro last made or listed. "create a file in it" means this one, which
+ * is what makes a chain like "make a folder" -> "put a file in it" work.
+ */
+let lastDir: string | null = null;
+
 export function noteFile(path: string | null): void {
     if (path) lastFile = path;
 }
@@ -23,8 +29,21 @@ export function lastFilePath(): string | null {
     return lastFile;
 }
 
+export function noteDir(path: string | null): void {
+    if (path) lastDir = path;
+}
+
+export function lastDirPath(): string | null {
+    return lastDir;
+}
+
+/** "it", "there", "that folder" - the folder just used, not a new name. */
+const PRONOUN = /^(?:it|that|that one|there|in there|that folder|the folder|that directory|the directory|that dir|this folder|the same folder)$/i;
+
 const FILLERS = [
     /^(hey|ok|okay|hi|hello)\s+(necro|neckro|nekro|inacro|necroh|assistant|computer)\b[,]?\s*/i,
+    // "now create some files in it", "then open it": the next link in a chain.
+    /^(?:and|then|now|next|also|so|alright)[,]?\s+/i,
     /^(can|could|would)\s+you\s+(please\s+)?/i,
     /^please\s+/i,
     /\s+please$/i,
@@ -92,8 +111,18 @@ function spokenPath(phrase: string): string | null {
 
 function pathOrSpoken(phrase: string): string | null {
     const clean = unquote(phrase);
+    if (PRONOUN.test(clean) && lastDir) return lastDir;
     if (looksLikePath(clean)) return clean;
     return spokenPath(clean);
+}
+
+/** "notes and readme", "a.md, b.md" -> a list of file names. */
+function parseNames(raw: string): string[] {
+    return raw
+        .split(/\s*(?:,|;|\band\b|&|\+)\s*/i)
+        .map((name) => unquote(name))
+        .map((name) => name.replace(/\s+(?:files?|documents?)$/i, "").trim())
+        .filter(Boolean);
 }
 
 /** Resolve a spoken file reference, including "readme in nec/voice-assistant". */
@@ -308,6 +337,11 @@ export function parseCommand(input: string): Parsed | null {
         return { kind: "tool", tool: "open_app", args: { name: appName } };
     }
 
+    // "create a folder" with no name: ask, rather than guess.
+    if (/^(?:create|make|add|touch)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+)?(?:folder|directory|dir|file|document)$/i.test(t)) {
+        return { kind: "answer", answer: "What would you like me to call it?" };
+    }
+
     // create a folder / make a directory
     // "create a folder inside workspace called reports", same shapes as files below.
     m = t.match(
@@ -348,6 +382,48 @@ export function parseCommand(input: string): Parsed | null {
     }
     m = t.match(/^(?:create|make|add|touch)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+)*(?:file|document)\s+(?:called\s+|named\s+)(.+)$/i);
     if (m) return { kind: "tool", tool: "write_file", args: { path: join(HOME, unquote(m[1])), content: "" } };
+
+    // The follow-up half of a chain: "put a file in it called notes".
+    m = t.match(
+        /^(?:create|make|add|touch|write)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+)*(?:file|document)\s+(?:in|inside|under|into)\s+(.+?)\s+(?:called|named)\s+(.+)$/i,
+    );
+    if (m) {
+        const folder = pathOrSpoken(m[1]) ?? (m[1].trim().startsWith("/") ? unquote(m[1]) : join(HOME, unquote(m[1])));
+        const [name, ...rest] = parseNames(m[2]);
+        if (rest.length && name) {
+            return { kind: "tool", tool: "create_files", args: { dir: folder, names: [name, ...rest] } };
+        }
+        if (name) return { kind: "tool", tool: "write_file", args: { path: join(folder, name), content: "" } };
+    }
+    m = t.match(
+        /^(?:create|make|add|touch|write)\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+)*(?:file|document)\s+(?:in|inside|under|into)\s+(.+)$/i,
+    );
+    if (m) {
+        const folder = pathOrSpoken(m[1]) ?? (m[1].trim().startsWith("/") ? unquote(m[1]) : join(HOME, unquote(m[1])));
+        return { kind: "tool", tool: "write_file", args: { path: join(folder, "notes.md"), content: "" } };
+    }
+
+    // "create some files in it", "make files called notes and readme in reports".
+    m = t.match(
+        /^(?:create|make|add)\s+(?:some\s+|a\s+few\s+|the\s+)?(?:new\s+)?(?:files|documents)\s+(?:called|named)\s+(.+?)\s+(?:in|inside|under|into)\s+(.+)$/i,
+    );
+    if (m) {
+        const folder = pathOrSpoken(m[2]) ?? (m[2].trim().startsWith("/") ? unquote(m[2]) : join(HOME, unquote(m[2])));
+        const names = parseNames(m[1]);
+        return names.length === 1
+            ? { kind: "tool", tool: "write_file", args: { path: join(folder, names[0]), content: "" } }
+            : { kind: "tool", tool: "create_files", args: { dir: folder, names } };
+    }
+    m = t.match(
+        /^(?:create|make|add)\s+(?:some\s+|a\s+few\s+|the\s+)?(?:new\s+)?(?:files|documents)\s+(?:in|inside|under|into)\s+(.+?)(?:\s+(?:called|named)\s+(.+))?$/i,
+    );
+    if (m) {
+        const folder = pathOrSpoken(m[1]) ?? (m[1].trim().startsWith("/") ? unquote(m[1]) : join(HOME, unquote(m[1])));
+        const names = m[2] ? parseNames(m[2]) : [];
+        return names.length === 1
+            ? { kind: "tool", tool: "write_file", args: { path: join(folder, names[0]), content: "" } }
+            : { kind: "tool", tool: "create_files", args: { dir: folder, names } };
+    }
 
     // installed applications
     if (/^(?:what|which|list|show)(?:\s+\w+){0,3}\s+(?:apps|applications|programs)(?:\s+(?:are\s+)?(?:installed|available))?/i.test(t)) {

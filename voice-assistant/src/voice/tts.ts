@@ -1,35 +1,62 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TMP_DIR, VOICES_DIR } from "../paths.ts";
 import { playWav } from "./audio.ts";
 import type { Config } from "../config.ts";
 
 /**
- * The voices Necro leads with when the configured one is not on disk: a Scottish and
- * an English female voice, both 22 kHz, then the American one as a last resort.
+ * The voices Necro leads with when the configured one is not on disk: the clear
+ * British female lead, then the expressive British one, the Scottish one, and the
+ * American voice as a last resort.
  */
 export const LEAD_VOICES: Array<{ file: string; label: string }> = [
-    { file: "en_GB-cori-high.onnx", label: "Cori — British female" },
+    { file: "en_GB-jenny_dioco-medium.onnx", label: "Jenny — British female, clear" },
+    { file: "en_GB-cori-high.onnx", label: "Cori — British female, warm" },
     { file: "en_GB-alba-medium.onnx", label: "Alba — Scottish female" },
     { file: "en_US-lessac-high.onnx", label: "Lessac — American female" },
     { file: "en_US-lessac-medium.onnx", label: "Lessac — American female (medium)" },
 ];
 
 /**
- * A voice counts only when the whole file and its config are there, and when this
- * Piper can actually pronounce it: the 2023 build cannot handle models whose phoneme
- * map uses multi-codepoint symbols like "aɪ" (Alba, Jenny, VCTK) and would fail on
- * every sentence.
+ * A voice counts when the model and its config are on disk. Newer British voices use
+ * multi-codepoint phonemes ("aɪ"); `voiceConfig` below makes those speakable.
  */
 function usable(path: string): boolean {
     try {
         if (!existsSync(path) || !existsSync(`${path}.json`)) return false;
-        if (statSync(path).size < 20 * 1024 * 1024) return false;
-        const model = JSON.parse(readFileSync(`${path}.json`, "utf8")) as { phoneme_id_map?: Record<string, unknown> };
-        return Object.keys(model.phoneme_id_map ?? {}).every((symbol) => [...symbol].length === 1);
+        return statSync(path).size > 20 * 1024 * 1024;
     } catch {
         return false;
+    }
+}
+
+/**
+ * The config file Piper should load. The bundled 2023 build rejects a phoneme map
+ * with multi-codepoint symbols, which every newer British voice (Jenny, Alba, VCTK)
+ * ships. Piper feeds one code point at a time, and those single-code-point entries
+ * are in the map too, so a copy without the multi-codepoint keys pronounces the same
+ * voice. The copy is written once beside the model and reused.
+ */
+export function voiceConfig(voice: string): string {
+    const source = `${voice}.json`;
+    try {
+        const model = JSON.parse(readFileSync(source, "utf8")) as { phoneme_id_map?: Record<string, unknown> };
+        const map = model.phoneme_id_map ?? {};
+        const multi = Object.keys(map).filter((symbol) => [...symbol].length > 1);
+        if (!multi.length) return source;
+        const out = `${voice}.nec.json`;
+        try {
+            if (statSync(out).mtimeMs >= statSync(source).mtimeMs) return out;
+        } catch { /* not written yet */ }
+        const single: Record<string, unknown> = {};
+        for (const [symbol, id] of Object.entries(map)) {
+            if ([...symbol].length === 1) single[symbol] = id;
+        }
+        writeFileSync(out, JSON.stringify({ ...model, phoneme_id_map: single }));
+        return out;
+    } catch {
+        return source;
     }
 }
 
@@ -104,10 +131,13 @@ export function speakable(text: string): string {
  * time than to a synthesiser reading a line.
  */
 function voiceArgs(cfg: Config): string[] {
+    const voice = ttsVoice(cfg);
     const args = [
-        "--model", ttsVoice(cfg),
-        "--length_scale", "1.02",
-        "--sentence_silence", "0.35",
+        "--model", voice,
+        "--config", voiceConfig(voice),
+        // A touch slower than natural reads clearly on laptop speakers.
+        "--length_scale", "1.05",
+        "--sentence_silence", "0.32",
     ];
     if (cfg.tts.speaker > 0) args.push("--speaker", String(cfg.tts.speaker));
     return args;

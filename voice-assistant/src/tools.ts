@@ -10,6 +10,7 @@ import {
     openApp, openPath, openUrl, setVolume, setMute, systemStatus, startTimer, listTimers, lockScreen, notify,
 } from "./actions.ts";
 import { loadApps, searchApps } from "./apps.ts";
+import { rememberPlace } from "./memory.ts";
 import type { InfoTopic } from "./systeminfo.ts";
 import type { Config } from "./config.ts";
 
@@ -23,6 +24,7 @@ export type ToolName =
     | "open_app"
     | "open_path"
     | "create_directory"
+    | "create_files"
     | "list_apps"
     | "open_url"
     | "set_volume"
@@ -67,6 +69,11 @@ function speakableFolder(dir: string): string {
     const rel = relToHome(dir);
     if (rel === "~") return "your home folder";
     if (rel === "~/workspace") return "your workspace";
+    // A folder inside the workspace reads as "your nec folder", not "your workspace/nec".
+    if (rel.startsWith("~/workspace/")) {
+        const name = rel.slice("~/workspace/".length).split("/").filter(Boolean).pop() ?? "workspace";
+        return `your ${name.replace(/-/g, " ").replace(/_/g, " ").toLowerCase()} folder`;
+    }
     if (rel.startsWith("~/")) return `your ${rel.slice(2).replace(/-/g, " ").toLowerCase()}`;
     return rel;
 }
@@ -282,6 +289,8 @@ export function toolWriteFile(cfg: Config, args: { path: string; content: string
         detail: `${existed ? "updated" : "created"} ${now.size} bytes${backup ? ` (backup ${basename(backup)})` : ""}`,
         path: relToHome(target),
     });
+    // Written down in Necro's notebook, so it can talk about it tomorrow.
+    rememberPlace(relToHome(target), "file", existed ? "seen" : "made");
     const folder = speakableFolder(dirname(target));
     const name = basename(target);
     const what = content.trim()
@@ -378,9 +387,9 @@ export function toolCreateDirectory(cfg: Config, args: { path: string }): ToolRe
     const target = realPath(args.path ?? "");
     if (!args.path?.trim()) return { ok: false, text: "Refused: no folder name given" };
     if (existsSync(target)) {
-        return statSync(target).isDirectory()
-            ? { ok: true, path: relToHome(target), text: `You already have ${basename(target)} in ${speakableFolder(dirname(target))}.` }
-            : { ok: false, text: `${basename(target)} is a file, not a folder.` };
+        if (!statSync(target).isDirectory()) return { ok: false, text: `${basename(target)} is a file, not a folder.` };
+        rememberPlace(relToHome(target), "dir", "seen");
+        return { ok: true, path: relToHome(target), text: `You already have ${basename(target)} in ${speakableFolder(dirname(target))}.` };
     }
     // The folder does not exist yet, so check a file that would live inside it:
     // that is what an allowlist glob like "~/notes/**" is meant to permit.
@@ -395,10 +404,52 @@ export function toolCreateDirectory(cfg: Config, args: { path: string }): ToolRe
         return { ok: false, text: `Could not create ${relToHome(target)}: ${(err as Error).message}` };
     }
     audit({ tool: "create_directory", ok: true, detail: "created", path: relToHome(target) });
+    rememberPlace(relToHome(target), "dir", "made");
     return {
         ok: true,
         path: relToHome(target),
         text: `I've created a folder called ${basename(target)} in ${speakableFolder(dirname(target))}.`,
+    };
+}
+
+/**
+ * Create several files at once, for "put some files in it" and "make notes and
+ * readme in reports". Only inside an authorised write path, like write_file.
+ */
+export function toolCreateFiles(cfg: Config, args: { dir: string; names?: string[]; content?: string }): ToolResult {
+    const dir = realPath(args.dir ?? "");
+    if (!args.dir?.trim()) return { ok: false, text: "I need to know which folder to put them in." };
+    const check = canWrite(join(dir, "placeholder"));
+    if (!check.ok) {
+        audit({ tool: "create_files", ok: false, detail: check.reason ?? "denied", path: relToHome(dir) });
+        return { ok: false, text: check.reason ?? "I'm not allowed to write there." };
+    }
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+        return { ok: false, text: `${relToHome(dir)} does not exist yet, so I have nowhere to put them.` };
+    }
+    const names = (args.names ?? [])
+        .map((name) => basename(String(name).trim()))
+        .filter((name) => name && name !== "." && name !== ".." && !name.startsWith("."));
+    const list = [...new Set(names.length ? names : ["notes.md"])].slice(0, 20);
+    const content = String(args.content ?? "");
+    const made: string[] = [];
+    for (const name of list) {
+        const target = join(dir, name);
+        try {
+            writeFileSync(target, content, "utf8");
+            made.push(name);
+            rememberPlace(relToHome(target), "file", "made");
+        } catch { /* report the ones that worked */ }
+    }
+    audit({ tool: "create_files", ok: made.length > 0, detail: `${made.length} of ${list.length} files`, path: relToHome(dir) });
+    if (!made.length) return { ok: false, text: `I could not write any files in ${relToHome(dir)}.` };
+    const spoken = made.length === 1 ? made[0] : `${made.slice(0, -1).join(", ")} and ${made[made.length - 1]}`;
+    return {
+        ok: true,
+        path: relToHome(dir),
+        text: made.length === 1
+            ? `I've created ${spoken} in ${speakableFolder(dir)}.`
+            : `I've created ${made.length} files in ${speakableFolder(dir)}: ${spoken}.`,
     };
 }
 
@@ -447,6 +498,12 @@ export function runTool(cfg: Config, name: string, args: Record<string, unknown>
             return toolOpenPath(cfg, { path: String(a.path ?? "") });
         case "create_directory":
             return toolCreateDirectory(cfg, { path: String(a.path ?? "") });
+        case "create_files":
+            return toolCreateFiles(cfg, {
+                dir: String(a.dir ?? a.path ?? ""),
+                names: Array.isArray(a.names) ? (a.names as string[]) : typeof a.names === "string" ? (a.names as string).split(/,\s*/) : [],
+                content: a.content as string | undefined,
+            });
         case "list_apps":
             return toolListApps(cfg, { query: a.query as string | undefined, limit: a.limit as number | undefined });
         case "open_url":
@@ -480,6 +537,7 @@ export const TOOL_SPEC = `Tools (JSON args):
 - open_app {"name": string} — launch any installed application by its spoken name.
 - open_path {"path": string} — open a file or folder in its default application.
 - create_directory {"path": string} — make a folder (only under an authorised write path).
+- create_files {"dir": string, "names"?: string[], "content"?: string} — make one or more files inside a folder (same write rules).
 - list_apps {"query"?: string, "limit"?: number} — which applications are installed.
 - open_url {"url": string} — open a web address in the browser.
 - set_volume {"percent"?: number, "delta"?: number} — set or change volume; no args reads it.

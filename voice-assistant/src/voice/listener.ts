@@ -4,6 +4,7 @@ import { speak, ttsReady } from "./tts.ts";
 import { runTurn, describeCalls } from "../brain/agent.ts";
 import { parseCommand } from "../brain/rules.ts";
 import { logConversation } from "../log.ts";
+import { learnIfDue } from "../memory.ts";
 import type { Config } from "../config.ts";
 
 export interface WakeMatch {
@@ -84,6 +85,24 @@ export function extractWake(text: string, words: string[]): WakeMatch {
     return { hit: false, command: text };
 }
 
+/**
+ * Ways of saying "I am done". Inside a chain they end the conversation politely
+ * instead of stopping the assistant.
+ */
+const CHAIN_END =
+    /^(?:no|nope|nah|nothing|nothing else|nothing more|that'?s all|that'?s it|that is all|that is it|all good|i'?m good|we'?re good|i'?m done|stop|stop it|quit|exit|bye|goodbye|no thanks|no thank you|thanks|thank you|thank you necro|okay thanks|ok thanks|okay thank you|never ?mind)[.!?]*$/i;
+
+const CHAIN_PROMPTS = ["Anything else?", "Anything else you need?", "What else can I do?"];
+const CHAIN_BYE = [
+    "Right, I'll be here if you need me.",
+    "Okay. Just say my name when you need me.",
+    "Alright. I'll be here.",
+];
+
+function pick<T>(items: T[]): T {
+    return items[Math.floor(Math.random() * items.length)];
+}
+
 export interface VoiceLoopOptions {
     verbose?: boolean;
     /** Handle a single command then return (used by occasional/one-shot modes). */
@@ -93,8 +112,9 @@ export interface VoiceLoopOptions {
 
 /**
  * The Siri-style loop: the microphone stays open, ambient conversation is ignored
- * unless it starts with a wake word, and after an answer it keeps listening for a
- * follow-up for a few seconds without needing the wake word again.
+ * unless it starts with a wake word, and after an answer Necro stays in the
+ * conversation. A follow-up needs no wake word; if nothing is said for ten seconds
+ * Necro asks whether there is anything else, and a "no" ends the chain.
  */
 export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Promise<void> {
     if (!micAvailable()) {
@@ -108,7 +128,11 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
     mic.start();
 
     let stopping = false;
+    const chaining = cfg.wake.chain !== false;
+    let inChain = false;
     let conversationUntil = 0;
+    /** A command produced by the "anything else?" prompt, handled on the next pass. */
+    let pending: string | null = null;
     const words = cfg.wake.enabled ? cfg.wake.words : [""];
 
     const onSigint = () => {
@@ -118,56 +142,117 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
     process.once("SIGINT", onSigint);
     process.once("SIGTERM", onSigint);
 
+    /** End the chain politely and go back to waiting for the wake word. */
+    const endChain = async (heard: string, command: string): Promise<void> => {
+        const bye = pick(CHAIN_BYE);
+        inChain = false;
+        conversationUntil = 0;
+        await speak(cfg, bye);
+        logConversation({ heard, accepted: true, command, answer: bye }, cfg.logs?.conversationMaxBytes);
+        mic.flush();
+    };
+
+    /** Asked after ten seconds of silence: is there anything else? */
+    const askAnythingElse = async (): Promise<string | null> => {
+        opts.onStatus?.(tts.ok ? "speaking" : "idle");
+        await speak(cfg, pick(CHAIN_PROMPTS));
+        mic.flush();
+        await Bun.sleep(150);
+        opts.onStatus?.("listening (follow-up)");
+        const follow = await mic.next({ waitMs: cfg.wake.chainPromptWaitMs });
+        const heard = follow ? transcribePcm(cfg, follow.pcm) : null;
+        const text = heard?.text?.trim() ?? "";
+        if (!text || CHAIN_END.test(text) || parseCommand(text)?.kind === "exit") {
+            await endChain(text, text);
+            return null;
+        }
+        if (opts.verbose) console.log(`  (follow-up) ${text}`);
+        inChain = true;
+        return text;
+    };
+
     try {
         while (!stopping) {
-            opts.onStatus?.("listening");
-            let utterance;
-            try {
-                utterance = await mic.next({ waitMs: 2500 });
-            } catch (err) {
-                if (stopping) break;
-                throw err;
-            }
-            if (!utterance) continue;
+            // Learn whatever is new in the authorised folders, once a day.
+            const learned = learnIfDue(cfg);
+            if (learned && opts.verbose) console.log(`  (memory) ${learned.text}`);
 
-            const heard = transcribePcm(cfg, utterance.pcm);
-            if (!heard.text) {
-                if (opts.verbose) console.log("  (speech without words)");
-                continue;
-            }
+            opts.onStatus?.(inChain ? "listening (follow-up)" : "listening");
+            const followUpOpen = chaining ? inChain : Date.now() < conversationUntil;
 
-            const now = Date.now();
-            const inConversation = now < conversationUntil;
-            const wake = extractWake(heard.text, words);
-            const log = cfg.logs?.conversationMaxBytes;
-            if (!wake.hit && !inConversation) {
-                // Ordinary room conversation is not a command, but it is logged so the
-                // wake word can be tuned from real evidence.
-                logConversation({ heard: heard.text, accepted: false }, log);
-                continue;
-            }
+            let command: string | null = null;
+            let heardText = "";
+            let wakeHit = false;
+            let sttMs = 0;
 
-            let command = wake.hit ? wake.command : heard.text;
-            if (wake.hit && !command) {
-                // Just the wake word: acknowledge and take the next sentence as the request.
-                opts.onStatus?.("awake");
-                if (cfg.wake.ack) {
-                    const acks = ["Yes?", "Mm-hm?", "I'm listening.", "Go ahead.", "What can I do?"];
-                    await speak(cfg, acks[Math.floor(Math.random() * acks.length)]);
+            if (pending !== null) {
+                // Already heard: it came from the "anything else?" prompt.
+                command = pending;
+                heardText = pending;
+                pending = null;
+            } else {
+                let utterance;
+                try {
+                    utterance = await mic.next({ waitMs: followUpOpen ? cfg.wake.chainIdleMs : 2500 });
+                } catch (err) {
+                    if (stopping) break;
+                    throw err;
                 }
-                mic.flush();
-                const follow = await mic.next({ waitMs: 6000 });
-                if (!follow) continue;
-                command = transcribePcm(cfg, follow.pcm).text;
-                if (!command) continue;
+                if (!utterance) {
+                    // Ten seconds of silence after an answer: offer to keep going.
+                    if (inChain) pending = await askAnythingElse();
+                    continue;
+                }
+
+                const heard = transcribePcm(cfg, utterance.pcm);
+                if (!heard.text) {
+                    if (opts.verbose) console.log("  (speech without words)");
+                    if (inChain) pending = await askAnythingElse();
+                    continue;
+                }
+
+                const wake = extractWake(heard.text, words);
+                wakeHit = wake.hit;
+                if (!wakeHit && !followUpOpen) {
+                    // Ordinary room conversation is not a command, but it is logged so the
+                    // wake word can be tuned from real evidence.
+                    logConversation({ heard: heard.text, accepted: false }, cfg.logs?.conversationMaxBytes);
+                    continue;
+                }
+
+                heardText = heard.text;
+                sttMs = heard.ms;
+                command = wakeHit ? wake.command : heard.text;
+
+                if (wakeHit && !command) {
+                    // Just the wake word: acknowledge and take the next sentence as the request.
+                    opts.onStatus?.("awake");
+                    if (cfg.wake.ack) {
+                        await speak(cfg, pick(["Yes?", "Mm-hm?", "I'm listening.", "Go ahead.", "What can I do?"]));
+                    }
+                    mic.flush();
+                    const follow = await mic.next({ waitMs: 6000 });
+                    if (!follow) continue;
+                    command = transcribePcm(cfg, follow.pcm).text;
+                    heardText = command;
+                    sttMs = 0;
+                    if (!command) continue;
+                }
             }
 
             if (opts.verbose) console.log(`\n  you  › ${command}`);
 
-            if (parseCommand(command)?.kind === "exit") {
-                logConversation({ heard: heard.text, accepted: true, command, answer: "Goodbye." }, cfg.logs?.conversationMaxBytes);
-                await speak(cfg, "Goodbye.");
-                break;
+            const parsed = parseCommand(command);
+            if (parsed?.kind === "exit" || (inChain && CHAIN_END.test(command.trim()))) {
+                if (wakeHit) {
+                    // Said with the name: that is the assistant being dismissed.
+                    logConversation({ heard: heardText, accepted: true, command, answer: "Goodbye." }, cfg.logs?.conversationMaxBytes);
+                    await speak(cfg, "Goodbye.");
+                    break;
+                }
+                // "that's all", "no thanks": the chain is over, the assistant stays.
+                await endChain(heardText, command);
+                continue;
             }
 
             opts.onStatus?.("thinking");
@@ -185,14 +270,17 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
             const voiceMs = Date.now() - voiceStarted;
             // Logged after speaking so the line records where the time actually went.
             logConversation({
-                heard: heard.text,
+                heard: heardText,
                 accepted: true,
                 command,
                 tools: turn.calls.map((c) => c.tool),
                 answer: turn.answer,
-                timing: { sttMs: heard.ms, brainMs, voiceMs },
-            }, log);
+                timing: { sttMs, brainMs, voiceMs },
+            }, cfg.logs?.conversationMaxBytes);
+
             mic.flush();
+            // Stay in the conversation: the next request needs no wake word.
+            inChain = chaining;
             conversationUntil = Date.now() + cfg.wake.conversationMs;
 
             if (opts.once) break;

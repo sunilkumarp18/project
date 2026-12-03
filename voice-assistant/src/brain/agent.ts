@@ -1,5 +1,6 @@
 import { chatOnce, resolveBackend, type Backend, type Msg } from "./llm.ts";
-import { parseCommand, summarize, noteFile } from "./rules.ts";
+import { parseCommand, summarize, noteFile, noteDir, lastDirPath } from "./rules.ts";
+import { memoryPrompt } from "../memory.ts";
 import { TOOL_SPEC, runTool } from "../tools.ts";
 import { HOME, collapseHome } from "../paths.ts";
 import type { Config } from "../config.ts";
@@ -19,7 +20,7 @@ export interface Turn {
 /** Tools whose result is the final answer. */
 const ACTION_TOOLS = new Set([
     "open_app", "open_path", "open_url", "create_directory", "set_volume", "set_mute", "set_timer",
-    "list_timers", "lock_screen", "notify", "write_file", "system_status", "list_apps",
+    "list_timers", "lock_screen", "notify", "write_file", "create_files", "system_status", "list_apps",
 ]);
 
 let history: Msg[] = [];
@@ -62,6 +63,10 @@ function systemPrompt(cfg: Config): string {
         'A: {"tool":"open_app","args":{"name":"spotify"}}',
         'Q: create a folder called invoices',
         'A: {"tool":"create_directory","args":{"path":"~/invoices"}}',
+        'Q: now put a file in it called march.md',
+        'A: {"tool":"write_file","args":{"path":"~/invoices/march.md","content":""}}',
+        "",
+        memoryPrompt(),
         "",
         "TOOLS",
         TOOL_SPEC,
@@ -74,6 +79,8 @@ function systemPrompt(cfg: Config): string {
         "- Writing only works for authorised paths, and ~/workspace is one. Anywhere else, say in one sentence that you are not allowed there yet.",
         `- Today is ${today}.`,
         "- If the request is too vague to act on, answer with one short clarifying question.",
+        `- The folder you last made or listed is ${lastDirPath() ?? "none yet"}. "it", "there" and "that folder" mean it.`,
+        "- You keep a notebook of folders and files you have made. Use it when the user refers to something you did earlier; never claim to remember anything that is not in it.",
     ].join("\n");
 }
 
@@ -121,11 +128,18 @@ export async function runTurn(
         last = { tool, result };
         // "rewrite it" and "what does it say" point at the file just used.
         if (result.ok && result.path && (tool === "read_file" || tool === "write_file")) noteFile(result.path);
+        // "put something in it" points at the folder just made or listed.
+        if (result.ok && result.path && (tool === "create_directory" || tool === "create_files" || tool === "list_directory")) {
+            noteDir(result.path);
+        }
         if (result.ok) done.set(tool, result);
         return result;
     };
 
     const early = parseCommand(userText);
+    if (early?.kind === "exit") {
+        return { answer: "Goodbye.", backend: "rules", calls };
+    }
     if (early?.kind === "answer") {
         history.push({ role: "user", content: userText }, { role: "assistant", content: early.answer });
         return { answer: early.answer, backend: "rules", calls };
