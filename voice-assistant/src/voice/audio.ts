@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TMP_DIR } from "../paths.ts";
 import type { Config } from "../config.ts";
@@ -10,6 +10,23 @@ const BYTES_PER_SAMPLE = 2;
 const FRAME_MS = 20;
 const FRAME_BYTES = (RATE * FRAME_MS) / 1000 * CHANNELS * BYTES_PER_SAMPLE; // 640
 const PREROLL_FRAMES = 15;
+const RECORDER_PID_FILE = join(TMP_DIR, "recorder.pid");
+
+/**
+ * A recorder orphaned by a hard kill keeps the microphone busy forever. Before
+ * opening a stream, stop any recorder this project left behind.
+ */
+function reclaimRecorder(): void {
+    try {
+        const pid = Number(readFileSync(RECORDER_PID_FILE, "utf8").trim());
+        if (!Number.isFinite(pid) || pid <= 1) return;
+        const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+        if (cmdline.includes("arecord") || cmdline.includes("pw-cat")) {
+            process.kill(pid, "SIGTERM");
+        }
+    } catch { /* nothing to reclaim */ }
+    try { unlinkSync(RECORDER_PID_FILE); } catch { /* ignore */ }
+}
 
 export interface Utterance {
     pcm: Buffer;
@@ -80,7 +97,10 @@ export class MicStream {
         const args = recorder.endsWith("arecord")
             ? ["-q", "-t", "raw", "-f", "S16_LE", "-r", String(RATE), "-c", String(CHANNELS), "-"]
             : ["--record", "--format", "s16", "--rate", String(RATE), "--channels", String(CHANNELS), "-"];
+        if (!existsSync(TMP_DIR)) mkdirSync(TMP_DIR, { recursive: true });
+        reclaimRecorder();
         const child = spawn(recorder, args, { stdio: ["ignore", "pipe", "pipe"] });
+        if (child.pid) writeFileSync(RECORDER_PID_FILE, String(child.pid));
         child.stdout.on("data", (chunk: Buffer) => this.consume(chunk));
         child.stderr.on("data", (chunk: Buffer) => {
             this.stderr = (this.stderr + chunk.toString()).slice(-2000);
@@ -190,6 +210,7 @@ export class MicStream {
     }
 
     stop(): void {
+        reclaimRecorder();
         if (!this.child) return;
         try {
             this.child.kill("SIGTERM");
