@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 import { createInterface } from "node:readline/promises";
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { stdin, stdout } from "node:process";
+import { join } from "node:path";
 import { loadConfig, saveConfig, configPath, type Config } from "./config.ts";
 import { HOME, RUNTIME_DIR, INDEX_FILE, AUDIT_FILE, CONVERSATION_LOG, CHANGES_LOG } from "./paths.ts";
 import { describePolicy, allowRead, allowWrite, revokeRead, revokeWrite, setPolicy } from "./policy.ts";
@@ -43,6 +44,23 @@ function usage(): void {
 Wake words: ${loadConfig().wake.words.join(", ")}
 Config: ${cfgPath}
 Runtime: ${RUNTIME_DIR}`);
+}
+
+/**
+ * systemd redirects stdout to daemon.log, but Bun buffers a non-tty stdout, so the
+ * banner and errors can sit in memory. Mirror console output straight into the log.
+ */
+function teeDaemonLog(logPath: string): void {
+    const write = (line: string) => {
+        try { appendFileSync(logPath, `${line}\n`); } catch { /* ignore */ }
+    };
+    for (const method of ["log", "error", "warn"] as const) {
+        const original = console[method].bind(console);
+        console[method] = (...args: unknown[]) => {
+            write(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
+            original(...args);
+        };
+    }
 }
 
 function load(): Config {
@@ -273,6 +291,7 @@ async function main(): Promise<void> {
             await voiceMode(cfg, { verbose: true, daemon: false });
             return;
         case "__daemon":
+            teeDaemonLog(join(RUNTIME_DIR, "daemon.log"));
             await voiceMode(cfg, { verbose: true, daemon: true });
             return;
         case "push":
