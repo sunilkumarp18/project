@@ -122,15 +122,24 @@ function isWebAddress(s: string): boolean {
     return new RegExp(`^[\\w-]+(?:\\.[\\w-]+)*\\.(?:${WEB_TLDS})(?:\\/\\S*)?$`, "i").test(s);
 }
 
-/** Parse "5 minutes", "90 seconds", "1 hour 30 minutes" into seconds. */
+const NUMBER_WORDS: Record<string, number> = {
+    a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+    eleven: 11, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, forty: 40, fortyfive: 45, fifty: 50, sixty: 60, ninety: 90,
+};
+
+/** Parse "5 minutes", "two minutes", "half an hour" into seconds. */
 function parseDuration(text: string): number | null {
+    if (/half an hour/i.test(text)) return 1800;
     let total = 0;
     let found = false;
-    const re = /(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b/gi;
+    const cleaned = text.toLowerCase().replace(/-/g, " ");
+    const re = /(\d+(?:\.\d+)?|[a-z]+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/g;
     let m: RegExpExecArray | null;
-    while ((m = re.exec(text))) {
-        const value = Number(m[1]);
-        const unit = m[2].toLowerCase();
+    while ((m = re.exec(cleaned))) {
+        const raw = m[1];
+        const value = /^\d/.test(raw) ? Number(raw) : NUMBER_WORDS[raw.replace(/\s+/g, "")];
+        if (!value) continue;
+        const unit = m[2];
         total += unit.startsWith("h") ? value * 3600 : unit.startsWith("m") ? value * 60 : value;
         found = true;
     }
@@ -218,6 +227,11 @@ export function parseCommand(input: string): Parsed | null {
             return { kind: "tool", tool: "set_timer", args: label ? { seconds, label: unquote(label) } : { seconds } };
         }
     }
+    m = t.match(/^(?:remind me|reminder)\s+(?:in|after)\s+(.+)$/i);
+    if (m) {
+        const seconds = parseDuration(m[1]);
+        if (seconds) return { kind: "tool", tool: "set_timer", args: { seconds, label: "Reminder" } };
+    }
     if (/^(?:what|which)\s+timers?(?:\s+(?:are\s+)?running)?$|^timers$/i.test(t)) {
         return { kind: "tool", tool: "list_timers", args: {} };
     }
@@ -229,7 +243,7 @@ export function parseCommand(input: string): Parsed | null {
     // open / launch: files, web addresses or applications
     m = t.match(/^(?:open|launch|start|run)\s+(?:the\s+)?(.+)$/i);
     if (m) {
-        const target = unquote(m[1]);
+        const target = unquote(m[1]).replace(/^(?:my|the|our|a|an)\s+/i, "");
         if (isWebAddress(target)) return { kind: "tool", tool: "open_url", args: { url: target } };
         if (looksLikePath(target)) {
             return { kind: "tool", tool: "read_file", args: { path: existingFile(resolveFilePhrase(target)) } };

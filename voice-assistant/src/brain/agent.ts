@@ -16,6 +16,11 @@ export interface Turn {
     calls: ToolCallRecord[];
 }
 
+/** Tools whose result is the final answer. */
+const ACTION_TOOLS = new Set([
+    "open_app", "open_url", "set_volume", "set_mute", "set_timer", "list_timers", "lock_screen", "notify", "write_file",
+]);
+
 let history: Msg[] = [];
 
 export function resetHistory(): void {
@@ -94,11 +99,13 @@ export async function runTurn(
 ): Promise<Turn> {
     const calls: ToolCallRecord[] = [];
     let last: { tool: string; result: import("../tools.ts").ToolResult } | null = null;
+    const done = new Map<string, import("../tools.ts").ToolResult>();
     const execute = (tool: string, args: Record<string, unknown>) => {
         opts.onTool?.(tool);
         const result = runTool(cfg, tool, args);
         calls.push({ tool, ok: result.ok, detail: result.text.split("\n")[0].slice(0, 160) });
         last = { tool, result };
+        if (result.ok) done.set(tool, result);
         return result;
     };
 
@@ -140,13 +147,22 @@ export async function runTurn(
                 const answer = answerOf(obj);
                 const action = normalizeAction(obj);
                 if (action && !answer) {
-                    // A small model can loop on the same tool; answer from what we already have.
-                    if (calls.some((c) => c.tool === action.tool) && calls.length >= 3) {
-                        const answer = last ? summarize(last.tool, last.result) : "I could not settle that with the tools I have.";
+                    // A small model often re-requests a tool it just used. Answer from that
+                    // result instead of repeating the work.
+                    const already = done.get(action.tool);
+                    if (already) {
+                        const answer = summarize(action.tool, already);
                         history.push({ role: "user", content: userText }, { role: "assistant", content: answer });
                         return { answer, backend: backend.label, calls };
                     }
                     const result = execute(action.tool, action.args);
+                    // Actions speak for themselves: report the outcome instead of asking the
+                    // model for another round trip (which drifts to unrelated tools).
+                    if (ACTION_TOOLS.has(action.tool)) {
+                        const answer = summarize(action.tool, result);
+                        history.push({ role: "user", content: userText }, { role: "assistant", content: answer });
+                        return { answer, backend: backend.label, calls };
+                    }
                     trace.push({ role: "assistant", content: JSON.stringify({ tool: action.tool, args: action.args }) });
                     trace.push({
                         role: "user",

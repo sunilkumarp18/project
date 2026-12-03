@@ -10,23 +10,53 @@ export interface WakeMatch {
     command: string;
 }
 
+function tokens(input: string): string[] {
+    return input
+        .toLowerCase()
+        .replace(/[^a-z0-9' ]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .split(" ")
+        .filter(Boolean);
+}
+
+function editDistance(a: string, b: string): number {
+    if (a === b) return 0;
+    const prev = new Array(b.length + 1).fill(0).map((_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+        let last = prev[0];
+        prev[0] = i;
+        for (let j = 1; j <= b.length; j++) {
+            const tmp = prev[j];
+            prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, last + (a[i - 1] === b[j - 1] ? 0 : 1));
+            last = tmp;
+        }
+    }
+    return prev[b.length];
+}
+
+/** Speech recognition turns "nova" into "novo" often; allow one edit on longer words. */
+function sameWord(heard: string, wanted: string): boolean {
+    if (heard === wanted) return true;
+    if (wanted.length < 4) return false;
+    return editDistance(heard, wanted) <= 1;
+}
+
 /** Split "hey nova, what time is it" into a wake-word hit and the command. */
 export function extractWake(text: string, words: string[]): WakeMatch {
-    const normalized = text
-        .toLowerCase()
-        .replace(/[“”"']/g, "")
-        .replace(/^\s*(ok|okay|hey|hi|hello|yo)[,!.\s]+/i, (m) => (/(hey|ok|okay)/i.test(m) ? m.trim() + " " : ""))
-        .replace(/\s+/g, " ")
-        .trim();
-
-    const sorted = [...words].sort((a, b) => b.length - a.length);
-    for (const word of sorted) {
-        const w = word.toLowerCase().trim();
-        if (!w) continue;
-        if (normalized === w) return { hit: true, command: "" };
-        if (normalized.startsWith(w + " ") || normalized.startsWith(w + ",") || normalized.startsWith(w + ".")) {
-            return { hit: true, command: text.slice(text.toLowerCase().indexOf(w) + w.length).replace(/^[\s,.:;!?-]+/, "").trim() };
+    const heard = tokens(text);
+    const sorted = [...words].map((w) => tokens(w)).filter((w) => w.length).sort((a, b) => b.length - a.length);
+    for (const wanted of sorted) {
+        if (heard.length < wanted.length) continue;
+        let allMatch = true;
+        for (let i = 0; i < wanted.length; i++) {
+            if (!sameWord(heard[i], wanted[i])) {
+                allMatch = false;
+                break;
+            }
         }
+        if (!allMatch) continue;
+        return { hit: true, command: heard.slice(wanted.length).join(" ").trim() };
     }
     return { hit: false, command: text };
 }
