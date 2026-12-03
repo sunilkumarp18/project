@@ -5,8 +5,11 @@ import { CHANGES_LOG, CONVERSATION_LOG } from "./paths.ts";
 export const CONVERSATION_MAX_BYTES = 256 * 1024;
 export const CHANGES_MAX_BYTES = 512 * 1024;
 
+/** Local time, so the log lines match what the clock in the panel shows. */
 function stamp(): string {
-    return new Date().toISOString().replace("T", " ").slice(0, 19);
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 /**
