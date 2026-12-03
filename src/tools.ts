@@ -126,53 +126,68 @@ export function toolFindFiles(cfg: Config, args: {
     const limit = Math.min(Math.max(args.limit ?? 25, 1), 100);
     const maxDepth = Math.min(Math.max(args.maxDepth ?? 6, 1), 12);
     const kind = args.kind ?? "any";
-    const isGlob = /[*?]/.test(query);
-    let re: RegExp | null = null;
-    if (isGlob) {
-        const escaped = query.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
-        re = new RegExp(`^${escaped}$`);
-    }
-    const matches: Found[] = [];
-    const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
     let scanned = 0;
 
-    while (queue.length && matches.length < limit && scanned < 40000) {
-        const { dir, depth } = queue.shift()!;
-        let entries: import("node:fs").Dirent[];
-        try {
-            entries = readdirSync(dir, { withFileTypes: true });
-        } catch {
-            continue;
+    const runSearch = (needle: string): Found[] => {
+        const isGlob = /[*?]/.test(needle);
+        let re: RegExp | null = null;
+        if (isGlob) {
+            const escaped = needle.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+            re = new RegExp(`^${escaped}$`);
         }
-        for (const e of entries) {
-            scanned++;
-            const abs = join(dir, e.name);
-            if (isDenied(abs)) continue;
-            const isDir = e.isDirectory() && !e.isSymbolicLink();
-            const lower = e.name.toLowerCase();
-            const hitName = query
-                ? (re ? re.test(lower) : lower.includes(query))
-                : true;
-            if (hitName && (kind === "any" || (kind === "dir" ? isDir : !isDir))) {
-                let size = 0;
-                let mtime = 0;
-                try {
-                    const s = statSync(abs);
-                    size = s.size;
-                    mtime = s.mtimeMs;
-                } catch { /* ignore */ }
-                matches.push({ path: abs, isDir, size, mtime });
-                if (matches.length >= limit) break;
+        const found: Found[] = [];
+        const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
+        while (queue.length && found.length < limit && scanned < 40000) {
+            const { dir, depth } = queue.shift()!;
+            let entries: import("node:fs").Dirent[];
+            try {
+                entries = readdirSync(dir, { withFileTypes: true });
+            } catch {
+                continue;
             }
-            if (isDir && depth < maxDepth && !SKIP.has(e.name) && !e.name.startsWith(".")) {
-                queue.push({ dir: abs, depth: depth + 1 });
+            for (const e of entries) {
+                scanned++;
+                const abs = join(dir, e.name);
+                if (isDenied(abs)) continue;
+                const isDir = e.isDirectory() && !e.isSymbolicLink();
+                const lower = e.name.toLowerCase();
+                const hitName = needle ? (re ? re.test(lower) : lower.includes(needle)) : true;
+                if (hitName && (kind === "any" || (kind === "dir" ? isDir : !isDir))) {
+                    let size = 0;
+                    let mtime = 0;
+                    try {
+                        const s = statSync(abs);
+                        size = s.size;
+                        mtime = s.mtimeMs;
+                    } catch { /* ignore */ }
+                    found.push({ path: abs, isDir, size, mtime });
+                    if (found.length >= limit) break;
+                }
+                if (isDir && depth < maxDepth && !SKIP.has(e.name) && !e.name.startsWith(".")) {
+                    queue.push({ dir: abs, depth: depth + 1 });
+                }
             }
+        }
+        return found;
+    };
+
+    let matches = runSearch(query);
+    let usedQuery = query;
+    // "my voice assistant project" finds nothing as a phrase; retry with its
+    // most distinctive word before reporting a miss.
+    if (!matches.length && /\s/.test(query)) {
+        const words = query.split(/\s+/).map((w) => w.replace(/[^a-z0-9._-]/gi, "")).filter((w) => w.length > 2);
+        const word = words.sort((a, b) => b.length - a.length)[0];
+        if (word) {
+            scanned = 0;
+            matches = runSearch(word);
+            usedQuery = word;
         }
     }
 
-    audit({ tool: "find_files", ok: true, detail: `query="${query}" hits=${matches.length}`, path: relToHome(root) });
+    audit({ tool: "find_files", ok: true, detail: `query="${usedQuery}" hits=${matches.length}`, path: relToHome(root) });
     if (!matches.length) {
-        return { ok: true, text: `No ${kind === "any" ? "files or folders" : kind + "s"} matching "${query}" under ${relToHome(root)} (scanned ${scanned} entries).` };
+        return { ok: true, text: `No ${kind === "any" ? "files or folders" : kind + "s"} matching "${query}" under ${relToHome(root)} (scanned ${scanned} entries). Try a shorter name or list_all_directories first.` };
     }
     const lines = matches.map((m) => {
         const short = collapseHome(m.path);

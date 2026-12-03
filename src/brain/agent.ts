@@ -1,7 +1,7 @@
 import { chatOnce, resolveBackend, type Backend, type Msg } from "./llm.ts";
 import { parseCommand, summarize } from "./rules.ts";
 import { TOOL_SPEC, runTool } from "../tools.ts";
-import { collapseHome } from "../paths.ts";
+import { HOME, collapseHome } from "../paths.ts";
 import type { Config } from "../config.ts";
 
 export interface ToolCallRecord {
@@ -26,21 +26,29 @@ function systemPrompt(cfg: Config): string {
     const today = new Date().toISOString().slice(0, 10);
     return [
         `You are ${cfg.name}, a voice assistant running locally on the user's Linux laptop.`,
+        `The user's home folder is ${HOME}. Use ~ for it. Never invent a different user name.`,
         `Your reply is spoken aloud, so it must be one or two short sentences with no lists, markdown or code.`,
         "",
         "Reply with exactly ONE JSON object and nothing else:",
         '  {"tool":"<tool name>","args":{...}}   to inspect or change files',
-        '  {"answer":"<short sentence>"}        when you can answer',
+        '  {"answer":"<short sentence>"}        only when no file access is needed',
+        "",
+        "EXAMPLES",
+        'Q: where is my voice assistant project',
+        'A: {"tool":"find_files","args":{"query":"voice-assistant","kind":"dir"}}',
+        'Q: how many directories do you know',
+        'A: {"tool":"list_all_directories","args":{"limit":15}}',
         "",
         "TOOLS",
         TOOL_SPEC,
         "",
         "RULES",
-        "- Never invent file or directory contents. Use a tool first.",
-        "- You may browse and read anywhere in the home folder except protected credential paths.",
-        "- Writing only works for paths the user has authorised; if a write is refused, say so in one sentence and mention the command `nec policy allow-write <path>`.",
-        "- Use '~' for the home folder. Today is " + today + ".",
-        "- If a request is ambiguous, ask one short clarifying question with an answer, not a tool call.",
+        "- Anything about files, folders, counts or file contents REQUIRES a tool call first. Never answer those from memory.",
+        "- Only paths that exist are valid. If a tool reports that a path does not exist, retry with a path you found with find_files or list_all_directories.",
+        "- You may read anywhere in the home folder except protected credential paths.",
+        "- Writing only works for authorised paths; if refused, say so in one sentence and mention `nec policy allow-write <path>`.",
+        `- Today is ${today}.`,
+        "- If the request is too vague to act on, answer with one short clarifying question.",
     ].join("\n");
 }
 
@@ -79,10 +87,12 @@ export async function runTurn(
     opts: { onTool?: (name: string) => void; usesVoice?: boolean } = {},
 ): Promise<Turn> {
     const calls: ToolCallRecord[] = [];
+    let last: { tool: string; result: import("../tools.ts").ToolResult } | null = null;
     const execute = (tool: string, args: Record<string, unknown>) => {
         opts.onTool?.(tool);
         const result = runTool(cfg, tool, args);
         calls.push({ tool, ok: result.ok, detail: result.text.split("\n")[0].slice(0, 160) });
+        last = { tool, result };
         return result;
     };
 
@@ -90,6 +100,14 @@ export async function runTurn(
     if (early?.kind === "answer") {
         history.push({ role: "user", content: userText }, { role: "assistant", content: early.answer });
         return { answer: early.answer, backend: "rules", calls };
+    }
+    // Clear file commands are executed deterministically: faster and far more
+    // reliable than a small model, which stays for open-ended phrasing.
+    if (early?.kind === "tool") {
+        const result = execute(early.tool, early.args);
+        const answer = summarize(early.tool, result);
+        history.push({ role: "user", content: userText }, { role: "assistant", content: answer });
+        return { answer, backend: "rules", calls };
     }
 
     const backend: Backend | null = await resolveBackend(cfg);
@@ -116,13 +134,11 @@ export async function runTurn(
                 const answer = answerOf(obj);
                 const action = normalizeAction(obj);
                 if (action && !answer) {
+                    // A small model can loop on the same tool; answer from what we already have.
                     if (calls.some((c) => c.tool === action.tool) && calls.length >= 3) {
-                        history.push({ role: "user", content: userText });
-                        return {
-                            answer: "I could not settle that with the tools I have. Try naming the file or folder directly.",
-                            backend: backend.label,
-                            calls,
-                        };
+                        const answer = last ? summarize(last.tool, last.result) : "I could not settle that with the tools I have.";
+                        history.push({ role: "user", content: userText }, { role: "assistant", content: answer });
+                        return { answer, backend: backend.label, calls };
                     }
                     const result = execute(action.tool, action.args);
                     trace.push({ role: "assistant", content: JSON.stringify({ tool: action.tool, args: action.args }) });

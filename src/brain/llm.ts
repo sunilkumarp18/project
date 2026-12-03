@@ -112,15 +112,24 @@ export async function chatOnce(cfg: Config, backend: Backend, messages: Msg[]): 
         return (body.content ?? []).map((c) => c.text ?? "").join("").trim();
     }
 
-    const res = await fetch(`${backend.baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-            "content-type": "application/json",
-            ...(backend.apiKey ? { authorization: `Bearer ${backend.apiKey}` } : {}),
-        },
-        body: JSON.stringify({ model: backend.model, messages, max_tokens: maxTokens, temperature, stream: false }),
-        signal: AbortSignal.timeout(60000),
-    });
+    const send = async (jsonMode: boolean) => {
+        const payload: Record<string, unknown> = { model: backend.model, messages, max_tokens: maxTokens, temperature, stream: false };
+        // Grammar-constrained JSON keeps a small local model from replying in prose.
+        if (jsonMode) payload.response_format = { type: "json_object" };
+        return fetch(`${backend.baseUrl}/chat/completions`, {
+            method: "POST",
+            headers: {
+                "content-type": "application/json",
+                ...(backend.apiKey ? { authorization: `Bearer ${backend.apiKey}` } : {}),
+            },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(60000),
+        });
+    };
+
+    let res = await send(true);
+    // Older servers reject response_format; retry plainly rather than failing the turn.
+    if (res.status === 400 || res.status === 422) res = await send(false);
     if (!res.ok) throw new Error(`${backend.label} HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
     const body = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
     return (body.choices?.[0]?.message?.content ?? "").trim();
