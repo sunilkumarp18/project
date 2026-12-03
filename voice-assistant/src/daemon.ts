@@ -30,9 +30,22 @@ export function isRunning(pid: number | null): boolean {
     }
 }
 
+function systemdMainPid(): number | null {
+    if (!Bun.which("systemctl")) return null;
+    const active = Bun.spawnSync(["systemctl", "--user", "is-active", "nec.service"], { stdout: "pipe", stderr: "pipe" });
+    if (active.exitCode !== 0) return null;
+    const res = Bun.spawnSync(["systemctl", "--user", "show", "nec.service", "-p", "MainPID", "--value"], { stdout: "pipe", stderr: "pipe" });
+    const pid = Number(res.stdout.toString().trim());
+    return Number.isFinite(pid) && pid > 0 ? pid : null;
+}
+
 export function daemonStatus(): { running: boolean; pid: number | null; detail: string } {
     const pid = daemonPid();
     if (isRunning(pid)) return { running: true, pid, detail: `running (pid ${pid}), log: ${DAEMON_LOG}` };
+    const managed = systemdMainPid();
+    if (isRunning(managed)) {
+        return { running: true, pid: managed, detail: `running as a systemd user service (pid ${managed}), log: ${DAEMON_LOG}` };
+    }
     if (pid) return { running: false, pid, detail: `not running (stale pid ${pid})` };
     return { running: false, pid: null, detail: "not running" };
 }
@@ -57,6 +70,14 @@ export async function startDaemon(cfg: Config): Promise<{ ok: boolean; detail: s
 }
 
 export function stopDaemon(): { ok: boolean; detail: string } {
+    const managed = systemdMainPid();
+    if (managed) {
+        Bun.spawnSync(["systemctl", "--user", "stop", "nec.service"], { stdout: "pipe", stderr: "pipe" });
+        return {
+            ok: true,
+            detail: `stopped the systemd service (pid ${managed}); it is still enabled, so it starts again at login (nec daemon disable removes that)`,
+        };
+    }
     const pid = daemonPid();
     if (!pid || !isRunning(pid)) {
         try { unlinkSync(PID_FILE); } catch { /* ignore */ }
