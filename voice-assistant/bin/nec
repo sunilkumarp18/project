@@ -11,14 +11,22 @@ while [ -L "$SOURCE" ]; do
 done
 ROOT="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
 
+BUN=""
 if command -v bun >/dev/null 2>&1; then
-  BUN="bun"
-elif [ -n "${FREEBUFF_BUN:-}" ] && [ -x "$FREEBUFF_BUN" ]; then
-  BUN="$FREEBUFF_BUN"
-elif [ -x "$HOME/.bun/bin/bun" ]; then
-  BUN="$HOME/.bun/bin/bun"
+  BUN="$(command -v bun)"
 else
-  echo "nec: bun is required (https://bun.sh)" >&2
+  # Common install locations, including a copy under ~/.local/bin.
+  for candidate in "${FREEBUFF_BUN:-}" "$HOME/.local/bin/bun" "$HOME/.bun/bin/bun" /opt/Freebuff/resources/bun/bun; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      BUN="$candidate"
+      break
+    fi
+  done
+fi
+
+if [ -z "$BUN" ]; then
+  echo "nec: bun is required. Install it with: curl -fsSL https://bun.sh/install | bash" >&2
+  echo "     (or place a bun binary at ~/.local/bin/bun)" >&2
   exit 1
 fi
 
