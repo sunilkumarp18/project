@@ -15,15 +15,19 @@ export interface Utterance {
     durationMs: number;
 }
 
+/** RMS level of one frame in dBFS, with any DC offset removed. */
 function frameDb(buf: Buffer, offset: number): number {
-    let sum = 0;
     const n = FRAME_BYTES / 2;
+    let mean = 0;
+    for (let i = 0; i < n; i++) mean += buf.readInt16LE(offset + i * 2);
+    mean /= n;
+    let sum = 0;
     for (let i = 0; i < n; i++) {
-        const s = buf.readInt16LE(offset + i * 2) / 32768;
+        const s = (buf.readInt16LE(offset + i * 2) - mean) / 32768;
         sum += s * s;
     }
     const rms = Math.sqrt(sum / n);
-    if (rms < 1e-7) return -100;
+    if (rms < 1e-6) return -120;
     return 20 * Math.log10(rms);
 }
 
@@ -82,6 +86,7 @@ export async function recordUtterance(cfg: Config, opts: RecordOptions = {}): Pr
     };
 
     let speechStart = -1;
+    let speechFrames = 0;
     let silenceRun = 0;
     let stopped = false;
 
@@ -105,10 +110,8 @@ export async function recordUtterance(cfg: Config, opts: RecordOptions = {}): Pr
             }
         }
 
-        if (frames.length > 0) {
-            const recent = frames[frames.length - 1];
-            opts.onLevel?.(recent, speechStart >= 0 ? "speech" : "waiting");
-        }
+        const recent = frames.length ? frames[frames.length - 1] : -120;
+        if (frames.length > 0) opts.onLevel?.(recent, speechStart >= 0 ? "speech" : "waiting");
 
         // Calibrate on the first 500ms of ambient noise.
         const calibrated = frames.length >= 25;
@@ -118,9 +121,11 @@ export async function recordUtterance(cfg: Config, opts: RecordOptions = {}): Pr
                 if (elapsed > maxMs) stop();
                 continue;
             }
-            const noiseFrames = frames.slice(0, 25).sort((a, b) => a - b);
-            const floor = noiseFrames[Math.floor(noiseFrames.length / 2)];
-            threshold = Math.max(-48, Math.min(-22, floor + 10));
+            const noiseFrames = frames.slice(0, 25).filter((db) => db > -110).sort((a, b) => a - b);
+            const floor = noiseFrames.length ? noiseFrames[Math.floor(noiseFrames.length / 2)] : -45;
+            // Speech only has to clear the ambient floor by 6 dB: laptop mics are quiet
+            // and a fixed threshold either misses speech or triggers on fan noise.
+            threshold = Math.max(-55, Math.min(-18, floor + 8));
         }
 
         if (speechStart < 0) {
@@ -131,8 +136,12 @@ export async function recordUtterance(cfg: Config, opts: RecordOptions = {}): Pr
                 stopped = true;
             }
         } else {
-            if (recent < threshold) silenceRun++;
-            else silenceRun = 0;
+            if (recent > threshold) {
+                speechFrames++;
+                silenceRun = 0;
+            } else {
+                silenceRun++;
+            }
             if (silenceRun >= hangoverFrames) stopped = true;
         }
         if (elapsed > maxMs) stopped = true;
@@ -149,7 +158,8 @@ export async function recordUtterance(cfg: Config, opts: RecordOptions = {}): Pr
     if (child.exitCode !== 0 && child.exitCode !== null && !existsSync(rawPath) && stderr) {
         throw new Error(`recorder (${recorder}) failed: ${stderr.trim().split("\n").pop()}`);
     }
-    if (speechStart < 0) return null;
+    // Ignore clicks, taps and short noise bursts: real speech spans several frames.
+    if (speechStart < 0 || speechFrames < 12) return null;
 
     let data = Buffer.alloc(0);
     try {

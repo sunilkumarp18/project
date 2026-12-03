@@ -121,6 +121,22 @@ src/voice/           microphone capture, whisper.cpp, Piper
 scripts/setup.sh     installs the runtime assets
 ```
 
+## Publish to GitHub
+
+This machine has no `git` binary, so `scripts/publish.py` uses dulwich to commit and push.
+
+```bash
+# token with the "repo" scope, kept outside the repository
+python3 scripts/publish.py --repo nec-voice --create --token-file ~/.github-token
+```
+
+If you install git later, the repository is a normal git repo and `git push` works:
+
+```bash
+git remote add origin git@github.com:<you>/nec-voice.git
+git push -u origin master:main
+```
+
 ## Notes
 
 * Everything under `~/.local/share/voice-assistant` and `~/.config/voice-assistant` is

@@ -39,10 +39,13 @@ export function transcribeWav(cfg: Config, wavPath: string): Transcription {
     if (res.status !== 0 && !res.stdout) {
         throw new Error(`whisper-cli exited ${res.status}: ${(res.stderr ?? "").split("\n").slice(-2).join(" ")}`);
     }
+    // whisper.cpp emits bracketed/parenthesised markers for non-speech audio; those
+    // are not commands, so drop them instead of acting on them.
+    const NON_SPEECH = /^(?:\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫\s]+)$/;
     const text = (res.stdout ?? "")
         .split("\n")
         .map((line) => line.replace(/^\[\d{2}:\d{2}:\d{2}\.\d{3} --> \d{2}:\d{2}:\d{2}\.\d{3}\]\s*/, "").trim())
-        .filter((line) => line && !/^\[(BLANK_AUDIO|MUSIC|SILENCE)\]$/i.test(line) && !/^\((silence|blank audio)\)$/i.test(line))
+        .filter((line) => line && !NON_SPEECH.test(line))
         .join(" ")
         .replace(/\s+/g, " ")
         .trim();
