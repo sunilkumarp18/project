@@ -143,3 +143,5 @@ git push -u origin master:main
   runtime state, not part of this repository.
 * No microphone or speech data is stored beyond the temporary wav in
   `~/.local/share/voice-assistant/tmp`.
+
+Necro signing off
