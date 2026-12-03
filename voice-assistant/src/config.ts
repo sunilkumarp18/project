@@ -108,7 +108,7 @@ export function defaultConfig(): Config {
         },
         wake: {
             enabled: true,
-            words: ["hey necro", "hi necro", "okay necro", "necro", "jarvis"],
+            words: ["hey necro", "hi necro", "okay necro", "necro", "neckro", "nekro", "inacro", "necroh", "jarvis"],
             conversationMs: 8000,
             ack: true,
         },
