@@ -1,16 +1,17 @@
 import { spawnSync } from "node:child_process";
 import {
-    copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, statSync, writeFileSync,
+    copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync,
+    writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { HOME, TMP_DIR, collapseHome, resolveUserPath } from "./paths.ts";
-import { audit, canRead, canWrite, isDenied, realPath } from "./policy.ts";
+import { audit, canRead, canRemove, canWrite, isDenied, realPath } from "./policy.ts";
 import { ensureIndex, searchIndex, type DirIndex } from "./indexer.ts";
 import {
     openApp, openPath, openUrl, setVolume, setMute, systemStatus, startTimer, listTimers, lockScreen, notify,
 } from "./actions.ts";
 import { loadApps, searchApps } from "./apps.ts";
-import { rememberPlace } from "./memory.ts";
+import { forgetPlace, rememberPlace } from "./memory.ts";
 import type { InfoTopic } from "./systeminfo.ts";
 import type { Config } from "./config.ts";
 
@@ -25,6 +26,7 @@ export type ToolName =
     | "open_path"
     | "create_directory"
     | "create_files"
+    | "remove_path"
     | "list_apps"
     | "open_url"
     | "set_volume"
@@ -453,6 +455,56 @@ export function toolCreateFiles(cfg: Config, args: { dir: string; names?: string
     };
 }
 
+/**
+ * Delete a file, or a folder and everything inside it — the spoken "rm -rf". The
+ * write allowlist is the permission: anything Necro may write, it may remove.
+ */
+export function toolRemovePath(cfg: Config, args: { path: string; recursive?: boolean }): ToolResult {
+    if (!args.path?.trim()) return { ok: false, text: "I need to know what to delete." };
+    const target = realPath(args.path);
+    if (!existsSync(target)) return { ok: false, text: `There is no ${relToHome(target)} to delete.` };
+    const check = canRemove(target);
+    if (!check.ok) {
+        audit({ tool: "remove_path", ok: false, detail: check.reason ?? "denied", path: relToHome(target) });
+        return { ok: false, text: check.reason ?? "I'm not allowed to delete that." };
+    }
+    const wasDir = statSync(target).isDirectory();
+    let entries = 0;
+    if (wasDir) {
+        try {
+            entries = readdirSync(target).length;
+        } catch { /* an unreadable folder still has something in it */ }
+    }
+    if (wasDir && entries > 0 && args.recursive === false) {
+        return {
+            ok: false,
+            text: `${basename(target)} still has ${entries} thing${entries === 1 ? "" : "s"} in it. Say "delete it and everything in it" if you mean that.`,
+        };
+    }
+    try {
+        rmSync(target, { recursive: true, force: false });
+    } catch (err) {
+        audit({ tool: "remove_path", ok: false, detail: (err as Error).message, path: relToHome(target) });
+        return { ok: false, text: `I couldn't delete ${relToHome(target)}: ${(err as Error).message}` };
+    }
+    // A deleted folder is gone from the notebook, and so is everything that was in it.
+    forgetPlace(relToHome(target));
+    audit({
+        tool: "remove_path",
+        ok: true,
+        detail: wasDir ? `deleted folder with ${entries} entries` : "deleted file",
+        path: relToHome(target),
+    });
+    const name = basename(target);
+    return {
+        ok: true,
+        path: relToHome(target),
+        text: wasDir
+            ? `I've deleted ${name}${entries ? " and everything in it" : ""}.`
+            : `I've deleted ${name} from ${speakableFolder(dirname(target))}.`,
+    };
+}
+
 /** Which applications are installed, optionally filtered. */
 export function toolListApps(cfg: Config, args: { query?: string; limit?: number }): ToolResult {
     const limit = Math.min(Math.max(args.limit ?? 30, 1), 200);
@@ -504,6 +556,8 @@ export function runTool(cfg: Config, name: string, args: Record<string, unknown>
                 names: Array.isArray(a.names) ? (a.names as string[]) : typeof a.names === "string" ? (a.names as string).split(/,\s*/) : [],
                 content: a.content as string | undefined,
             });
+        case "remove_path":
+            return toolRemovePath(cfg, { path: String(a.path ?? ""), recursive: a.recursive as boolean | undefined });
         case "list_apps":
             return toolListApps(cfg, { query: a.query as string | undefined, limit: a.limit as number | undefined });
         case "open_url":
@@ -538,6 +592,7 @@ export const TOOL_SPEC = `Tools (JSON args):
 - open_path {"path": string} — open a file or folder in its default application.
 - create_directory {"path": string} — make a folder (only under an authorised write path).
 - create_files {"dir": string, "names"?: string[], "content"?: string} — make one or more files inside a folder (same write rules).
+- remove_path {"path": string, "recursive"?: boolean} — delete a file, or a folder and everything in it (rm -rf). Same write rules.
 - list_apps {"query"?: string, "limit"?: number} — which applications are installed.
 - open_url {"url": string} — open a web address in the browser.
 - set_volume {"percent"?: number, "delta"?: number} — set or change volume; no args reads it.

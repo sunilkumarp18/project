@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { HOME, collapseHome } from "../paths.ts";
+import { HOME, collapseHome, expandHome } from "../paths.ts";
 import { humanTime } from "../systeminfo.ts";
 import type { ToolResult } from "../tools.ts";
 
@@ -35,6 +35,14 @@ export function noteDir(path: string | null): void {
 
 export function lastDirPath(): string | null {
     return lastDir;
+}
+
+/** A deleted path can no longer be the thing "it" points at. */
+export function forgetPaths(path: string): void {
+    if (!path) return;
+    const under = (p: string | null) => p === path || (p ? p.startsWith(path.replace(/\/+$/, "") + "/") : false);
+    if (under(lastFile)) lastFile = null;
+    if (under(lastDir)) lastDir = null;
 }
 
 /** "it", "there", "that folder" - the folder just used, not a new name. */
@@ -266,7 +274,7 @@ export function parseCommand(input: string): Parsed | null {
             kind: "answer",
             answer:
                 "I can open any installed app, file or folder, control the volume, set timers, lock the screen, and tell you the wifi, battery, time, disk space, memory and temperature. " +
-                "I can also search, read, create and write the files you authorise. " +
+                "I can also search, read, create, write and delete the files you authorise. " +
                 "Just say something like: hey necro, which wifi am I on.",
         };
     }
@@ -423,6 +431,35 @@ export function parseCommand(input: string): Parsed | null {
         return names.length === 1
             ? { kind: "tool", tool: "write_file", args: { path: join(folder, names[0]), content: "" } }
             : { kind: "tool", tool: "create_files", args: { dir: folder, names } };
+    }
+
+    // Delete: "delete the folder reports", "rm -rf reports", "remove notes.md",
+    // or "delete it" for whatever was just made.
+    m = t.match(
+        /^(?:rm|delete|remove|erase|trash|get\s+rid\s+of)\s+(?:-{1,2}[a-z]+\s+)*(?:the\s+|a\s+|an\s+|my\s+|our\s+)?(?:file|folder|directory|dir)?\s*(?:called\s+|named\s+)?(.+)$/i,
+    );
+    if (m) {
+        const raw = unquote(m[1]).replace(/\s+(?:folder|directory|file)$/i, "").trim();
+        // "delete the folder called reports in workspace": the folder comes last.
+        const inMatch = raw.match(/^(.*?)\s+(?:in|inside|under|from)\s+(.+)$/i);
+        if (inMatch && inMatch[1].trim() && !PRONOUN.test(inMatch[1].trim())) {
+            const parent = pathOrSpoken(inMatch[2]);
+            if (parent) {
+                return { kind: "tool", tool: "remove_path", args: { path: join(expandHome(parent), inMatch[1].trim()) } };
+            }
+        }
+        if (PRONOUN.test(raw)) {
+            const previous = lastDir ?? lastFile;
+            if (previous) return { kind: "tool", tool: "remove_path", args: { path: previous } };
+        }
+        const target = pathOrSpoken(raw);
+        if (target) return { kind: "tool", tool: "remove_path", args: { path: target } };
+        if (looksLikePath(raw)) {
+            return { kind: "tool", tool: "remove_path", args: { path: existingFile(resolveFilePhrase(raw)) } };
+        }
+        // A bare name: inside the folder just used, otherwise in the home folder.
+        const base = lastDir ? expandHome(lastDir) : HOME;
+        return { kind: "tool", tool: "remove_path", args: { path: existingFile(join(base, raw)) } };
     }
 
     // installed applications

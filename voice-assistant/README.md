@@ -31,6 +31,7 @@ Say a wake word, then your request in one breath:
 | "necro, open spotify" / "open chrome" / "open my downloads folder" | launches any installed app, or opens a file or folder |
 | "necro, open youtube.com" | opens the page in the browser |
 | "necro, create a folder called invoices" | makes a folder (only inside an authorised write path) |
+| "necro, delete the invoices folder" / "rm -rf invoices" | deletes a file, or a folder and everything in it (same write allowlist) |
 | "necro, turn it down a bit" / "set the volume to 40" | changes the system volume |
 | "necro, mute" | mutes sound |
 | "necro, remind me in ten minutes" | speaks a reminder when the time is up |
@@ -153,6 +154,11 @@ switches to the warmer Cori, `nec voice alba` to the Scottish voice, and
 `NEC_VOICE=lessac nec say "hello"` speaks one line in another voice without changing the
 settings.
 
+Names are what voices mangle most, so only the spoken copy is rewritten: `nec-chain-test.md`
+is said as "neck chain test dot markdown", `voice_assistant` as "voice assistant", and
+initialisms like `PDF` are spelled letter by letter. The written answer keeps the exact
+name. Pacing lives in `tts.lengthScale` (default 1.12) and `tts.sentenceSilence` (0.4).
+
 Newer British voices (Jenny, Alba, VCTK) ship a phoneme map with multi-codepoint symbols
 (`aɪ`, `aʊ`), which the bundled 2023 Piper refuses outright. Since Piper feeds one code
 point at a time and those single-code-point entries are in the map too, `nec` writes a
@@ -167,21 +173,28 @@ exact and immediate rather than a model's guess.
 
 ## What it remembers
 
-Necro keeps its own notebook in `~/.local/share/voice-assistant/memory.json`: every folder
-and file it creates is written down the moment it is created, and once a day it looks
-around the authorised folders, notes what is new, and records a line in a daily journal.
-The notebook is read back into the prompt, so it can answer "what did you make today?" and
-knows the folder "it" refers to. Nothing leaves the laptop, and entries for things you
-deleted are dropped at the next look-around.
+Necro keeps its own notebook in `~/.local/share/voice-assistant/memory.json`, and it fills
+it in on its own — nothing has to be marked "remember this".
+
+* Every folder and file it creates or deletes is written down as it happens.
+* Every couple of minutes it glances around the authorised folders and one level of your
+  home folder, notices new folders and files, and drops paths that no longer exist. Once a
+  day it does a fuller look-around and records a summary line.
+* Every request is read for things worth keeping: a preference you state ("I'm working on
+  Necro"), a folder you mention, and a short line of what it has been asked to do.
+
+The notebook is read back into the prompt every turn, so it can answer "what did you make
+today?", follow "put it in the folder I just made", and knows what "it" refers to.
+Nothing leaves the laptop.
 
 ```bash
-nec memory                 # what it made, what it noticed, its daily notes
-nec memory learn           # run the daily look-around now
+nec memory                 # what it made, what it noticed, facts and recent activity
+nec memory learn           # run a full look-around now
 nec memory note "the user keeps invoices in ~/workspace/reports"
 ```
 
-`nec memory note` is how you teach it a fact about yourself; those lines stay in the
-notebook and are read at every turn.
+`nec memory note` is only for correcting it by hand; the everyday learning happens
+automatically.
 
 ## Install
 
@@ -207,6 +220,11 @@ Reads and writes are separate, and neither is implied by the other.
 * **Writes** are refused unless the exact file (or a folder ending in `/`) is on the write
   allowlist. It starts with one entry, `~/workspace/**`, so "create a file in workspace"
   works out of the box; everything else has to be added.
+* **Deletes** follow the same allowlist: anything it may write, it may remove — a file, or a
+  folder and everything inside it ("rm -rf"). Two guards stay on: the home folder, the
+  filesystem root and each authorised root itself can never be deleted, and the built-in
+  credential deny list applies as always. The write allowlist therefore authorises removal
+  as well; nothing extra to grant.
 * The assistant **cannot widen its own permissions**: nothing in the model or the tools
   edits the policy. Only these commands do:
 
@@ -231,7 +249,8 @@ nec policy                                 # show the current rules
   "wake": { "enabled": true, "words": ["hey necro", "necro", "jarvis"], "conversationMs": 8000, "ack": true },
   "logs": { "conversationMaxBytes": 262144, "changesMaxBytes": 524288 },
   "stt": { "model": ".../ggml-base.en.bin", "language": "en", "threads": 8 },
-  "tts": { "voice": ".../en_US-lessac-medium.onnx", "player": "auto", "enabled": true },
+  "tts": { "voice": ".../en_GB-jenny_dioco-medium.onnx", "player": "auto", "enabled": true,
+           "lengthScale": 1.12, "sentenceSilence": 0.4 },
   "llm": { "provider": "auto", "baseUrl": "", "model": "qwen2.5-1.5b-instruct" },
   "voice": { "silenceDb": null, "maxSeconds": 20, "waitSeconds": 8, "hangoverMs": 850 },
   "policy": { "readRoots": ["~"], "writeAllow": [], "deny": [] }
@@ -252,9 +271,9 @@ src/cli.ts             commands, push-to-talk, ask/chat/say, doctor
 src/voice/listener.ts  wake word, follow-up chain, "anything else?", voice loop
 src/voice/audio.ts     continuous microphone stream and voice activity detection
 src/voice/stt.ts       whisper.cpp transcription
-src/voice/tts.ts       Piper speech
+src/voice/tts.ts       Piper speech, name pronunciation
 src/brain/agent.ts     tool-calling loop and prompt
-src/memory.ts          the notebook: places it made, daily look-around, prompt block
+src/memory.ts          the notebook: places, facts, quick glances, prompt block
 src/brain/rules.ts     offline intent parser for common phrases
 src/brain/llm.ts       llama.cpp / OpenAI / Anthropic backends
 src/brain/server.ts    local model lifecycle

@@ -36,7 +36,7 @@ function usage(): void {
   nec chat               text conversation loop
   nec say "text"         speak out loud
   nec voice [name]       list the installed voices, or switch to one (jenny, cori, alba, lessac)
-  nec memory [learn|note "text"]   what Necro remembers; learn runs the daily look-around now
+  nec memory [learn|note "text"]   what Necro has learned on its own; learn runs a full look-around now
   nec daemon start|stop|status|enable|disable   background service
   nec test-mic           record a few seconds and show what was heard (microphone check)
   nec logs               paths of the conversation and change logs
@@ -44,8 +44,8 @@ function usage(): void {
   nec apps [query]       installed applications Necro can open
   nec model              which local language model is installed
   nec index [--rebuild]  rebuild the directory index
-  nec policy             show what may be read and written
-  nec policy allow-write <path>      authorise one file (or a folder with a trailing /)
+  nec policy             show what may be read, written and deleted
+  nec policy allow-write <path>      authorise one file or folder (writes and deletes)
   nec policy allow-read <path>
   nec brain [start|stop|status]      local language model
   nec doctor             check the installation
@@ -220,6 +220,7 @@ function policyCommand(cfg: Config, args: string[]): void {
         const view = describePolicy(cfg);
         console.log("read roots     :", view.readRoots.join(", "));
         console.log("write allowlist:", view.writeAllow.length ? view.writeAllow.join("\n                 ") : "(empty — the assistant cannot modify files)");
+        console.log("deletes        : same as the write allowlist (rm -rf inside it is allowed)");
         console.log("protected      :", view.denied);
         console.log("config         :", cfgPath);
     } catch (err) {

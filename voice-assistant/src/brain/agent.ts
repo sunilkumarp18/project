@@ -1,6 +1,6 @@
 import { chatOnce, resolveBackend, type Backend, type Msg } from "./llm.ts";
-import { parseCommand, summarize, noteFile, noteDir, lastDirPath } from "./rules.ts";
-import { memoryPrompt } from "../memory.ts";
+import { parseCommand, summarize, noteFile, noteDir, lastDirPath, forgetPaths } from "./rules.ts";
+import { memoryPrompt, learnFromTurn, learnIfDue } from "../memory.ts";
 import { TOOL_SPEC, runTool } from "../tools.ts";
 import { HOME, collapseHome } from "../paths.ts";
 import type { Config } from "../config.ts";
@@ -20,7 +20,7 @@ export interface Turn {
 /** Tools whose result is the final answer. */
 const ACTION_TOOLS = new Set([
     "open_app", "open_path", "open_url", "create_directory", "set_volume", "set_mute", "set_timer",
-    "list_timers", "lock_screen", "notify", "write_file", "create_files", "system_status", "list_apps",
+    "list_timers", "lock_screen", "notify", "write_file", "create_files", "remove_path", "system_status", "list_apps",
 ]);
 
 let history: Msg[] = [];
@@ -65,6 +65,8 @@ function systemPrompt(cfg: Config): string {
         'A: {"tool":"create_directory","args":{"path":"~/invoices"}}',
         'Q: now put a file in it called march.md',
         'A: {"tool":"write_file","args":{"path":"~/invoices/march.md","content":""}}',
+        'Q: delete the old invoices folder',
+        'A: {"tool":"remove_path","args":{"path":"~/invoices"}}',
         "",
         memoryPrompt(),
         "",
@@ -76,7 +78,8 @@ function systemPrompt(cfg: Config): string {
         "- Anything about this machine (wifi, battery, time, disk, memory, cpu, brightness, volume, installed apps) REQUIRES system_status or list_apps; never guess those values.",
         "- Only paths that exist are valid. If a tool reports that a path does not exist, retry with a path you found with find_files or list_all_directories.",
         "- You may read anywhere in the home folder except protected credential paths.",
-        "- Writing only works for authorised paths, and ~/workspace is one. Anywhere else, say in one sentence that you are not allowed there yet.",
+        "- Writing and deleting only work for authorised paths, and ~/workspace is one. Anywhere else, say in one sentence that you are not allowed there yet.",
+        "- remove_path deletes a file, or a folder and everything in it. Use it when asked to delete; never delete anything the user did not name.",
         `- Today is ${today}.`,
         "- If the request is too vague to act on, answer with one short clarifying question.",
         `- The folder you last made or listed is ${lastDirPath() ?? "none yet"}. "it", "there" and "that folder" mean it.`,
@@ -132,6 +135,8 @@ export async function runTurn(
         if (result.ok && result.path && (tool === "create_directory" || tool === "create_files" || tool === "list_directory")) {
             noteDir(result.path);
         }
+        // What was deleted is no longer the thing "it" refers to.
+        if (result.ok && result.path && tool === "remove_path") forgetPaths(result.path);
         if (result.ok) done.set(tool, result);
         return result;
     };
@@ -140,6 +145,10 @@ export async function runTurn(
     if (early?.kind === "exit") {
         return { answer: "Goodbye.", backend: "rules", calls };
     }
+    // Learning happens on its own: every request is read for a stated preference or a
+    // folder it mentions, and new things are picked up by the periodic look-around.
+    learnIfDue(cfg);
+    learnFromTurn(userText);
     if (early?.kind === "answer") {
         history.push({ role: "user", content: userText }, { role: "assistant", content: early.answer });
         return { answer: early.answer, backend: "rules", calls };

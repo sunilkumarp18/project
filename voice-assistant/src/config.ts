@@ -13,6 +13,10 @@ export interface TtsConfig {
     binary: string;
     voice: string;
     speaker: number;
+    /** Piper pacing: 1.0 is natural, a little higher reads names more clearly. */
+    lengthScale: number;
+    /** Silence between sentences, in seconds. */
+    sentenceSilence: number;
     /** "pw-play", "aplay", "ffplay" or "none" (prints instead of speaking). */
     player: string;
     enabled: boolean;
@@ -97,6 +101,9 @@ export function defaultConfig(): Config {
             // (cori is the warmer one, alba the Scottish one).
             voice: join(VOICES_DIR, "en_GB-jenny_dioco-medium.onnx"),
             speaker: 0,
+            // Slow enough that folder and file names land clearly.
+            lengthScale: 1.12,
+            sentenceSilence: 0.4,
             player: "auto",
             enabled: true,
         },

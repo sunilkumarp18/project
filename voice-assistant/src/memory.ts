@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { DATA_DIR, collapseHome, expandHome } from "./paths.ts";
+import { DATA_DIR, HOME, collapseHome, expandHome } from "./paths.ts";
 import type { Config } from "./config.ts";
 
 /** Necro's own notebook: kept on disk, read at every turn, never sent anywhere. */
@@ -9,6 +9,7 @@ export const MEMORY_FILE = join(DATA_DIR, "memory.json");
 const MAX_PLACES = 300;
 const MAX_FACTS = 200;
 const MAX_JOURNAL = 150;
+const MAX_ACTIVITY = 60;
 
 export interface Place {
     /** Collapsed path, e.g. ~/workspace/reports */
@@ -36,8 +37,12 @@ export interface Memory {
     places: Place[];
     facts: Fact[];
     journal: JournalEntry[];
-    /** The last day the daily look-around ran (YYYY-MM-DD). */
+    /** The last day the full look-around ran (YYYY-MM-DD). */
     lastLearned: string | null;
+    /** ISO time of the last quick glance around the folders. */
+    lastObserved: string | null;
+    /** What Necro has been asked to do lately, newest first. */
+    activity: Array<{ at: string; text: string }>;
 }
 
 function pad(n: number): string {
@@ -53,7 +58,7 @@ function clockStamp(d = new Date()): string {
 }
 
 export function emptyMemory(): Memory {
-    return { version: 1, places: [], facts: [], journal: [], lastLearned: null };
+    return { version: 1, places: [], facts: [], journal: [], lastLearned: null, lastObserved: null, activity: [] };
 }
 
 export function loadMemory(): Memory {
@@ -65,6 +70,8 @@ export function loadMemory(): Memory {
             facts: Array.isArray(raw.facts) ? raw.facts : [],
             journal: Array.isArray(raw.journal) ? raw.journal : [],
             lastLearned: typeof raw.lastLearned === "string" ? raw.lastLearned : null,
+            lastObserved: typeof raw.lastObserved === "string" ? raw.lastObserved : null,
+            activity: Array.isArray(raw.activity) ? raw.activity : [],
         };
     } catch {
         return emptyMemory();
@@ -108,6 +115,15 @@ export function rememberFact(text: string): void {
     saveMemory(mem);
 }
 
+/** Drop a path from the notebook, and everything that lived inside it. */
+export function forgetPlace(path: string): void {
+    if (!path) return;
+    const mem = loadMemory();
+    const prefix = path.replace(/\/+$/, "") + "/";
+    mem.places = mem.places.filter((p) => p.path !== path && !p.path.startsWith(prefix));
+    saveMemory(mem);
+}
+
 /** Most recently touched places, newest first. */
 export function recallPlaces(limit = 12, kind?: "dir" | "file"): Place[] {
     const places = loadMemory().places.filter((p) => !kind || p.kind === kind);
@@ -144,6 +160,7 @@ export function memoryPrompt(limit = 10): string {
         }
     }
     for (const fact of mem.facts.slice(0, 6)) lines.push(`- ${fact.text}`);
+    for (const a of mem.activity.slice(0, 3)) lines.push(`- recently: ${a.text}`);
     const last = mem.journal[0];
     if (last) lines.push(`- Your last daily look-around (${spokenDay(last.day)}): ${last.text}`);
     return lines.join("\n");
@@ -229,21 +246,170 @@ export function learnDaily(cfg: Config, maxDepth = 2): LearnResult {
     // Forget what is no longer there: a folder or file the user deleted.
     mem.places = mem.places.filter((p) => existsSync(expandHome(p.path)));
     mem.lastLearned = dayStamp();
+    mem.lastObserved = new Date().toISOString();
     mem.journal.unshift({ day: dayStamp(), at: clockStamp(), text });
     mem.journal = mem.journal.slice(0, MAX_JOURNAL);
     saveMemory(mem);
     return { day: dayStamp(), text, newPlaces: fresh.length };
 }
 
+export interface ObserveResult {
+    text: string;
+    newPlaces: number;
+    newDirs: number;
+    forgotten: number;
+}
+
+/** The folders a quick glance reads: the write roots, plus one level of home. */
+function quickRoots(cfg: Config): Array<{ dir: string; depth: number }> {
+    const roots = learnRoots(cfg).map((dir) => ({ dir, depth: 1 }));
+    try {
+        for (const entry of readdirSync(HOME, { withFileTypes: true })) {
+            if (!entry.isDirectory() || entry.name.startsWith(".") || SKIP.has(entry.name)) continue;
+            const abs = join(HOME, entry.name);
+            if (roots.some((r) => abs === r.dir || abs.startsWith(r.dir + "/") || r.dir.startsWith(abs + "/"))) continue;
+            roots.push({ dir: abs, depth: 0 });
+        }
+    } catch {
+        /* an unreadable home folder is not fatal */
+    }
+    return roots;
+}
+
+/**
+ * A quick, incremental look around: whatever the user has made since the last glance,
+ * anywhere sane, without being asked. The full daily scan still runs for a summary.
+ */
+export function observe(cfg: Config): ObserveResult {
+    const mem = loadMemory();
+    const known = new Set(mem.places.map((p) => p.path));
+    const found: Array<{ path: string; kind: "dir" | "file" }> = [];
+    const visited = new Set<string>();
+    for (const root of quickRoots(cfg)) {
+        if (visited.has(root.dir)) continue;
+        visited.add(root.dir);
+        // The folder itself counts: a brand-new folder would otherwise only show up
+        // through the files inside it.
+        if (root.dir !== HOME) found.push({ path: root.dir, kind: "dir" });
+        walk(root.dir, 0, root.depth, found);
+    }
+
+    const fresh = found.filter((f) => !known.has(collapseHome(f.path)));
+    const now = clockStamp();
+    for (const f of fresh) {
+        mem.places.unshift({ path: collapseHome(f.path), kind: f.kind, how: "seen", at: now });
+    }
+    // A big folder tree must not push out the things Necro made itself.
+    if (mem.places.length > MAX_PLACES) {
+        const kept: Place[] = [];
+        for (const p of mem.places) {
+            if (kept.length >= MAX_PLACES && p.how === "seen") continue;
+            kept.push(p);
+        }
+        mem.places = kept.slice(0, MAX_PLACES);
+    }
+    const before = mem.places.length;
+    mem.places = mem.places.filter((p) => existsSync(expandHome(p.path)));
+    const forgotten = before - mem.places.length;
+
+    const newDirs = fresh.filter((f) => f.kind === "dir");
+    let text = "";
+    if (newDirs.length) {
+        const names = newDirs.slice(0, 4).map((f) => basename(f.path));
+        text = `I noticed ${newDirs.length} new folder${newDirs.length === 1 ? "" : "s"}: ${names.join(", ")}${newDirs.length > names.length ? ", and more" : ""}.`;
+    } else if (fresh.length) {
+        text = `I noticed ${fresh.length} new file${fresh.length === 1 ? "" : "s"}.`;
+    }
+    if (text) {
+        mem.journal.unshift({ day: dayStamp(), at: now, text });
+        mem.journal = mem.journal.slice(0, MAX_JOURNAL);
+    }
+    mem.lastObserved = new Date().toISOString();
+    saveMemory(mem);
+    return { text, newPlaces: fresh.length, newDirs: newDirs.length, forgotten };
+}
+
+/** Things a user says about themselves, which are worth keeping without being asked. */
+const SELF_STATEMENTS: RegExp[] = [
+    /^i(?:'m| am)?\s+(?:working on|building|making|learning|studying)\b/i,
+    /^i\s+(?:prefer|like|love|hate|use|always|usually|never)\b/i,
+    /^my\s+(?:name|project|job|work|folder|notes|documents?|files?|laptop|machine|computer|editor|browser|phone)\b/i,
+    /^call\s+(?:me|it|my\s+\w+)\b/i,
+    /^(?:please\s+)?(?:remember|note)\s+that\b/i,
+];
+
+/** Absolute or ~ paths a sentence mentions. */
+function mentionedPaths(text: string): string[] {
+    const hits = text.match(/~\/[^\s,;:!?"'()]+|\/home\/[^\s,;:!?"'()]+/g) ?? [];
+    return [...new Set(hits.map((p) => p.replace(/[.!?]+$/, "")))];
+}
+
+/**
+ * Learn from one exchange, unprompted: a preference the user states, a folder they
+ * mention, and a line of what was asked. Runs for every turn, so nothing has to be
+ * marked "remember this".
+ */
+export function learnFromTurn(said: string, answer = ""): void {
+    const text = said.trim();
+    if (!text) return;
+    const mem = loadMemory();
+    let changed = false;
+
+    for (const re of SELF_STATEMENTS) {
+        if (!re.test(text)) continue;
+        const fact = `The user said: "${text.replace(/\s+/g, " ").slice(0, 200)}"`;
+        if (!mem.facts.some((f) => f.text === fact)) {
+            mem.facts.unshift({ text: fact, at: clockStamp() });
+            changed = true;
+        }
+        break;
+    }
+
+    for (const raw of mentionedPaths(text)) {
+        const abs = expandHome(raw);
+        if (!existsSync(abs)) continue;
+        const rel = collapseHome(abs);
+        if (mem.places.some((p) => p.path === rel)) continue;
+        mem.places.unshift({
+            path: rel,
+            kind: statSync(abs).isDirectory() ? "dir" : "file",
+            how: "seen",
+            at: clockStamp(),
+        });
+        changed = true;
+    }
+
+    const line = (answer.trim() ? `${text} → ${answer.trim().split(/(?<=[.!?])\s/)[0]}` : text).slice(0, 240);
+    if (!mem.activity.some((a) => a.text === line)) {
+        mem.activity.unshift({ at: clockStamp(), text: line });
+        changed = true;
+    }
+
+    if (!changed) return;
+    mem.facts = mem.facts.slice(0, MAX_FACTS);
+    mem.places = mem.places.slice(0, MAX_PLACES);
+    mem.activity = mem.activity.slice(0, MAX_ACTIVITY);
+    saveMemory(mem);
+}
+
+const OBSERVE_MS = 120_000;
 let lastCheck = 0;
 
-/** Run the daily look-around at most once a day (checked at most once a minute). */
+/**
+ * Called constantly and kept cheap: a full look-around once a day, and a quick glance
+ * every couple of minutes so new folders and files are picked up on their own.
+ */
 export function learnIfDue(cfg: Config): LearnResult | null {
     const now = Date.now();
-    if (now - lastCheck < 60_000) return null;
+    if (now - lastCheck < 30_000) return null;
     lastCheck = now;
-    if (loadMemory().lastLearned === dayStamp()) return null;
-    return learnDaily(cfg);
+    const mem = loadMemory();
+    if (mem.lastLearned !== dayStamp()) return learnDaily(cfg);
+    const last = mem.lastObserved ? Date.parse(mem.lastObserved) : 0;
+    if (Number.isFinite(last) && now - last < OBSERVE_MS) return null;
+    const seen = observe(cfg);
+    if (!seen.newPlaces) return null;
+    return { day: dayStamp(), text: seen.text, newPlaces: seen.newPlaces };
 }
 
 /** Plain-text view of the notebook, for `nec memory`. */
@@ -252,6 +418,8 @@ export function memoryReport(): string {
     const lines: string[] = [];
     lines.push(`memory     ${MEMORY_FILE}`);
     lines.push(`last look  ${mem.lastLearned ?? "never"}`);
+    const glanced = mem.lastObserved ? Date.parse(mem.lastObserved) : NaN;
+    lines.push(`last glance ${Number.isFinite(glanced) ? clockStamp(new Date(glanced)) : "never"}`);
     lines.push(`places     ${mem.places.length}`);
     lines.push(`facts      ${mem.facts.length}`);
     lines.push(`journal    ${mem.journal.length}`);
@@ -268,8 +436,13 @@ export function memoryReport(): string {
     }
     if (mem.facts.length) {
         lines.push("");
-        lines.push("things I was told to remember:");
+        lines.push("things I picked up on my own:");
         for (const f of mem.facts.slice(0, 10)) lines.push(`  ${f.text}   (${f.at})`);
+    }
+    if (mem.activity.length) {
+        lines.push("");
+        lines.push("what I have been doing:");
+        for (const a of mem.activity.slice(0, 8)) lines.push(`  ${a.at}  ${a.text}`);
     }
     if (mem.journal.length) {
         lines.push("");

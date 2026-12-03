@@ -113,14 +113,52 @@ export function ttsReady(cfg: Config): { ok: boolean; reason?: string } {
     return { ok: true };
 }
 
+/** How each common extension is said aloud, so "readme.md" is not "readme m d". */
+const SPOKEN_EXT: Record<string, string> = {
+    md: "markdown", txt: "text", json: "J S O N", yaml: "YAML", yml: "YAML", toml: "TOML",
+    ts: "T S", js: "J S", py: "P Y", sh: "shell script", csv: "C S V", html: "H T M L",
+    css: "CSS", pdf: "P D F", png: "image", jpg: "image", jpeg: "image", gif: "image",
+    mp3: "audio", wav: "audio", log: "log", ini: "ini", cfg: "config",
+};
+
+/**
+ * Names are the hardest thing for a voice to say. "nec-chain-test.md" comes out as
+ * one swallowed word, so joined names are split and extensions are spelled out:
+ * "neck chain test dot markdown". The written answer keeps the exact name; only the
+ * spoken copy is changed here.
+ */
+export function pronounce(text: string): string {
+    return text
+        // A path read as one word: "workspace reports" rather than "tilde slash workspace".
+        .replace(/~\/([^\s,;:!?]+)/g, (_, p: string) => p.replace(/\//g, " "))
+        // A file name with an extension.
+        .replace(/\b([A-Za-z0-9][\w.-]*?)\.([A-Za-z0-9]{1,6})\b/g, (whole, name: string, ext: string) => {
+            const lower = ext.toLowerCase();
+            if (/^\d+$/.test(ext)) return whole; // a version or a decimal, not an extension
+            if (lower in SPOKEN_EXT) return `${name.replace(/[._-]+/g, " ")} dot ${SPOKEN_EXT[lower]}`;
+            if (ext.length < 2) return whole;
+            return `${name.replace(/[._-]+/g, " ")} dot ${[...ext.toUpperCase()].join(" ")}`;
+        })
+        // Joined names without an extension: "nec-chain-test", "voice_assistant".
+        .replace(/\b[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+\b/g, (token) => token.replace(/[-_]+/g, " "))
+        // camelCase: "wirelessInfo" -> "wireless info".
+        .replace(/\b([a-z]+)([A-Z][a-z]+)\b/g, "$1 $2")
+        // Initialisms are clearer spelled letter by letter.
+        .replace(/\b[A-Z]{2,5}\b/g, (token) => [...token].join(" "))
+        // Model numbers and network names: "EB6F" -> "E B 6 F".
+        .replace(/\b(?=[A-Z0-9]{2,5}\b)(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*[0-9])[A-Z0-9]+\b/g, (token) => [...token].join(" "));
+}
+
 /** Remove markdown/emoji noise so the voice reads naturally. */
 export function speakable(text: string): string {
-    return text
-        .replace(/```[\s\S]*?```/g, " code block ")
-        .replace(/`([^`]*)`/g, "$1")
-        .replace(/[*_#>]+/g, " ")
-        .replace(/\[(.*?)\]\(.*?\)/g, "$1")
-        .replace(/https?:\/\/\S+/g, " link ")
+    return pronounce(
+        text
+            .replace(/```[\s\S]*?```/g, " code block ")
+            .replace(/`([^`]*)`/g, "$1")
+            .replace(/[*_#>]+/g, " ")
+            .replace(/\[(.*?)\]\(.*?\)/g, "$1")
+            .replace(/https?:\/\/\S+/g, " link "),
+    )
         .replace(/\s+/g, " ")
         .trim()
         .slice(0, 900);
@@ -136,8 +174,8 @@ function voiceArgs(cfg: Config): string[] {
         "--model", voice,
         "--config", voiceConfig(voice),
         // A touch slower than natural reads clearly on laptop speakers.
-        "--length_scale", "1.05",
-        "--sentence_silence", "0.32",
+        "--length_scale", String(cfg.tts.lengthScale ?? 1.12),
+        "--sentence_silence", String(cfg.tts.sentenceSilence ?? 0.4),
     ];
     if (cfg.tts.speaker > 0) args.push("--speaker", String(cfg.tts.speaker));
     return args;

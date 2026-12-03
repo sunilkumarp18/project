@@ -156,6 +156,37 @@ export function canWrite(p: string, policy = getPolicy()): { ok: boolean; reason
     return { ok: true };
 }
 
+/**
+ * Can this be deleted? Deletion follows the same allowlist as writing, with guards:
+ * the filesystem root, the home folder and the authorised roots themselves are never
+ * removed, so "rm -rf ~/workspace" cannot take everything with one sentence.
+ */
+export function canRemove(p: string, policy = getPolicy()): { ok: boolean; reason?: string } {
+    const abs = realPath(p);
+    if (!existsSync(abs)) return { ok: false, reason: `no such file or directory: ${collapseHome(abs)}` };
+    if (isDenied(abs, policy)) {
+        return { ok: false, reason: `${collapseHome(abs)} is on the protected list and can never be deleted` };
+    }
+    if (abs === "/" || abs === HOME || abs === dirname(HOME)) {
+        return { ok: false, reason: `I won't delete ${collapseHome(abs)} — that is too much in one go.` };
+    }
+    for (const entry of policy.writeAllow ?? []) {
+        const root = normalize(expandHome(entry)).replace(/\/\*\*$/, "").replace(/\/+$/, "");
+        if (root && abs === root) {
+            return { ok: false, reason: `I won't delete ${collapseHome(abs)} itself. Ask me to delete what is inside it instead.` };
+        }
+    }
+    if (!(policy.writeAllow ?? []).some((entry) => matchesWriteEntry(abs, entry))) {
+        return {
+            ok: false,
+            reason:
+                `I'm not allowed to delete ${collapseHome(abs)} yet. ` +
+                `Say "nec policy allow-write ${collapseHome(abs)}" and I can.`,
+        };
+    }
+    return { ok: true };
+}
+
 export type AuditEntry = {
     tool: string;
     ok: boolean;
