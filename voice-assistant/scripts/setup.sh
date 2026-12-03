@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Install the local runtime: whisper.cpp (speech to text), Piper (text to speech)
 # and llama.cpp + a small instruct model (the brain). Everything stays on this machine.
+# Needs python3 + pip for the current Piper engine (falls back to the 2023 binary).
 set -euo pipefail
 
 RT="${VOICE_ASSISTANT_HOME:-$HOME/.local/share/voice-assistant}"
@@ -51,6 +52,29 @@ if [ ! -x "$RT/piper/piper" ]; then
   tar xzf "$WORK/piper.tgz" -C "$WORK"
   rm -rf "$RT/piper"
   mv "$WORK/piper" "$RT/piper"
+fi
+
+# ---- Piper 1.9 (current engine) ----
+# The 2023 binary cannot read the multi-codepoint phonemes (aɪ, aʊ, ɔɪ, eɪ, oʊ) that
+# British voices ship, so it strips them and the vowels lose their shape. The current
+# Piper is a small Python package; install it beside the binary and wrap it as piper1.
+if [ ! -f "$RT/piper-pkg/piper_tts/__init__.py" ]; then
+  if have python3 && python3 -m pip --version >/dev/null 2>&1; then
+    say "installing the current Piper engine (full pronunciation)"
+    python3 -m pip install --quiet --target "$RT/piper-pkg" piper-tts || \
+      say "piper-tts could not be installed; the 2023 engine will be used"
+  else
+    say "python3 + pip not found; using the 2023 Piper engine"
+  fi
+fi
+if [ -f "$RT/piper-pkg/piper_tts/__init__.py" ] && [ ! -x "$RT/piper/piper1" ]; then
+  cat > "$RT/piper/piper1" <<WRAP
+#!/bin/sh
+HERE=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)
+export PYTHONPATH="\$HERE/../piper-pkg\${PYTHONPATH:+:\$PYTHONPATH}"
+exec python3 -m piper_tts "\$@"
+WRAP
+  chmod +x "$RT/piper/piper1"
 fi
 
 if [ ! -s "$RT/voices/$VOICE_NAME.onnx" ]; then

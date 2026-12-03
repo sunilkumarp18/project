@@ -17,7 +17,7 @@ import {
 } from "./brain/server.ts";
 import { MicStream, recordUtterance, detectPlayer, micAvailable } from "./voice/audio.ts";
 import { transcribePcm, sttReady, whisperModel } from "./voice/stt.ts";
-import { speak, ttsReady, ttsVoice, installedVoices } from "./voice/tts.ts";
+import { speak, ttsReady, ttsVoice, ttsEngine, installedVoices } from "./voice/tts.ts";
 import { runVoiceLoop, extractWake } from "./voice/listener.ts";
 import { learnDaily, learnIfDue, memoryReport, rememberFact } from "./memory.ts";
 import {
@@ -289,7 +289,7 @@ async function doctor(cfg: Config): Promise<void> {
     const stt = sttReady(cfg);
     line(stt.ok, "speech to text", stt.ok ? cfg.stt.binary : stt.reason);
     const tts = ttsReady(cfg);
-    line(tts.ok, "text to speech", tts.ok ? ttsVoice(cfg) : tts.reason);
+    line(tts.ok, "text to speech", tts.ok ? `${ttsVoice(cfg)} (${ttsEngine(cfg) === "piper1" ? "current engine" : "2023 engine"})` : tts.reason);
     line(detectPlayer() !== "none", "audio player", detectPlayer());
     line(micAvailable(), "microphone", "arecord + capture device");
     line(cfg.wake.enabled, "wake word", cfg.wake.words.join(", "));

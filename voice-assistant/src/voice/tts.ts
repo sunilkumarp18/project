@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { TMP_DIR, VOICES_DIR } from "../paths.ts";
 import { playWav } from "./audio.ts";
 import type { Config } from "../config.ts";
@@ -16,6 +16,8 @@ export const LEAD_VOICES: Array<{ file: string; label: string }> = [
     { file: "en_GB-alba-medium.onnx", label: "Alba — Scottish female" },
     { file: "en_US-lessac-high.onnx", label: "Lessac — American female" },
     { file: "en_US-lessac-medium.onnx", label: "Lessac — American female (medium)" },
+    { file: "en_GB-vctk-medium.onnx", label: "VCTK — British, many speakers" },
+    { file: "en_US-hfc_female-medium.onnx", label: "HFC — American female, very clear" },
 ];
 
 /**
@@ -32,13 +34,32 @@ function usable(path: string): boolean {
 }
 
 /**
- * The config file Piper should load. The bundled 2023 build rejects a phoneme map
- * with multi-codepoint symbols, which every newer British voice (Jenny, Alba, VCTK)
- * ships. Piper feeds one code point at a time, and those single-code-point entries
- * are in the map too, so a copy without the multi-codepoint keys pronounces the same
- * voice. The copy is written once beside the model and reused.
+ * Which Piper engine is in use. The piper1 wrapper is the current Piper, which
+ * understands multi-codepoint phonemes. Without it, Necro falls back to the 2023
+ * binary and must strip those keys, which costs clarity on British voices.
  */
-export function voiceConfig(voice: string): string {
+export function ttsEngine(cfg: Config): "piper1" | "piper" {
+    if (cfg.tts.engine === "piper") return "piper";
+    return existsSync(join(dirname(cfg.tts.binary), "piper1")) ? "piper1" : "piper";
+}
+
+/** The executable to run: the wrapper for the new engine, else the configured binary. */
+export function ttsBinary(cfg: Config): string {
+    if (ttsEngine(cfg) === "piper1") {
+        const wrapper = join(dirname(cfg.tts.binary), "piper1");
+        if (existsSync(wrapper)) return wrapper;
+    }
+    return cfg.tts.binary;
+}
+
+/**
+ * The config file Piper should load. The 2023 binary rejects a phoneme map with
+ * multi-codepoint symbols, which every newer British voice (Jenny, Alba, VCTK)
+ * ships, so it gets a copy without those keys. The current engine reads the original
+ * and pronounces the diphthongs properly, which is why it is the default.
+ */
+export function voiceConfig(voice: string, engine: "piper1" | "piper" = "piper"): string {
+    if (engine === "piper1") return `${voice}.json`;
     const source = `${voice}.json`;
     try {
         const model = JSON.parse(readFileSync(source, "utf8")) as { phoneme_id_map?: Record<string, unknown> };
@@ -108,7 +129,7 @@ export function installedVoices(
 }
 
 export function ttsReady(cfg: Config): { ok: boolean; reason?: string } {
-    if (!existsSync(cfg.tts.binary)) return { ok: false, reason: `piper not found at ${cfg.tts.binary} (run: nec setup)` };
+    if (!existsSync(ttsBinary(cfg))) return { ok: false, reason: `piper not found at ${ttsBinary(cfg)} (run: nec setup)` };
     if (!existsSync(ttsVoice(cfg))) return { ok: false, reason: `voice not found at ${ttsVoice(cfg)} (run: nec setup)` };
     return { ok: true };
 }
@@ -172,10 +193,13 @@ function voiceArgs(cfg: Config): string[] {
     const voice = ttsVoice(cfg);
     const args = [
         "--model", voice,
-        "--config", voiceConfig(voice),
+        "--config", voiceConfig(voice, ttsEngine(cfg)),
         // A touch slower than natural reads clearly on laptop speakers.
-        "--length_scale", String(cfg.tts.lengthScale ?? 1.12),
+        "--length_scale", String(cfg.tts.lengthScale ?? 1.05),
         "--sentence_silence", String(cfg.tts.sentenceSilence ?? 0.4),
+        // A steadier voice is easier to follow than a lively, wobbly one.
+        "--noise_scale", String(cfg.tts.noiseScale ?? 0.35),
+        "--noise_w", String(cfg.tts.noiseW ?? 0.8),
     ];
     if (cfg.tts.speaker > 0) args.push("--speaker", String(cfg.tts.speaker));
     return args;
@@ -208,11 +232,11 @@ async function speakStream(cfg: Config, text: string): Promise<boolean> {
     const player = rawPlayer(voiceRate(cfg));
     if (!player) return false;
 
-    const piper = Bun.spawn([cfg.tts.binary, ...voiceArgs(cfg), "--output_raw"], {
+    const piper = Bun.spawn([ttsBinary(cfg), ...voiceArgs(cfg), "--output_raw"], {
         stdin: "pipe",
         stdout: "pipe",
         stderr: "ignore",
-        cwd: join(cfg.tts.binary, ".."),
+        cwd: join(ttsBinary(cfg), ".."),
     });
     const play = Bun.spawn([player.cmd, ...player.args], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
 
@@ -247,11 +271,11 @@ export function synthesize(cfg: Config, text: string): string {
     if (!clean) throw new Error("nothing to say");
     const out = join(TMP_DIR, `say-${Date.now()}.wav`);
     const args = [...voiceArgs(cfg), "--output_file", out];
-    const res = spawnSync(cfg.tts.binary, args, {
+    const res = spawnSync(ttsBinary(cfg), args, {
         input: clean,
         encoding: "utf8",
         timeout: 120000,
-        cwd: join(cfg.tts.binary, ".."),
+        cwd: join(ttsBinary(cfg), ".."),
     });
     if (!existsSync(out)) {
         throw new Error(`piper failed: ${(res.stderr ?? res.error?.message ?? "no output").toString().split("\n").slice(-2).join(" ")}`);

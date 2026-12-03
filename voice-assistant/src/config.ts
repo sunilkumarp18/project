@@ -12,11 +12,21 @@ export interface SttConfig {
 export interface TtsConfig {
     binary: string;
     voice: string;
+    /**
+     * "piper1" uses the current Piper (via the piper1 wrapper) which understands the
+     * multi-codepoint phonemes British voices ship. "piper" forces the 2023 binary,
+     * which needs those phonemes stripped and sounds worse for it.
+     */
+    engine: "piper1" | "piper";
     speaker: number;
     /** Piper pacing: 1.0 is natural, a little higher reads names more clearly. */
     lengthScale: number;
     /** Silence between sentences, in seconds. */
     sentenceSilence: number;
+    /** Generator noise; lower is steadier and clearer. */
+    noiseScale: number;
+    /** Phoneme-width variation. */
+    noiseW: number;
     /** "pw-play", "aplay", "ffplay" or "none" (prints instead of speaking). */
     player: string;
     enabled: boolean;
@@ -100,10 +110,16 @@ export function defaultConfig(): Config {
             // A clear British female voice: Necro's lead. `nec voice <name>` switches it
             // (cori is the warmer one, alba the Scottish one).
             voice: join(VOICES_DIR, "en_GB-jenny_dioco-medium.onnx"),
+            // The current engine, so aɪ/aʊ/ɔɪ/eɪ/oʊ are spoken as diphthongs instead
+            // of being split into two vowels by the 2023 binary.
+            engine: "piper1",
             speaker: 0,
-            // Slow enough that folder and file names land clearly.
-            lengthScale: 1.12,
+            // A touch slower than natural, with a beat between sentences.
+            lengthScale: 1.05,
             sentenceSilence: 0.4,
+            // Less random variation: a steadier, clearer voice.
+            noiseScale: 0.35,
+            noiseW: 0.8,
             player: "auto",
             enabled: true,
         },
