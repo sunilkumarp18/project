@@ -113,7 +113,9 @@ def main() -> int:
         )
         print(f"committed {len(changed)} file(s)")
 
-    result = porcelain.push(repo, url, f"refs/heads/master:refs/heads/{args.branch}", username=owner, password=token)
+    # Push the current branch to the requested branch. The old hard-coded master
+    # ref failed on repositories whose default branch is main.
+    result = porcelain.push(repo, url, f"refs/heads/{args.branch}:refs/heads/{args.branch}", username=owner, password=token)
     for ref, message in result.ref_status.items():
         print(f"{ref.decode()}: {'ok' if message is None else message.decode()}")
 

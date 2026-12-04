@@ -282,7 +282,7 @@ async function voiceCommand(cfg: Config, args: string[]): Promise<void> {
     console.log(`voice: ${hit.label}  (${hit.file})`);
     // The always-listening service holds its own config object, so a saved choice only
     // reaches it on a restart.
-    const note = restartServiceIfRunning(cfg);
+    const note = await restartServiceIfRunning(cfg);
     if (note) console.log(`  (${note})`);
     // Hear it immediately, on a sentence with a name and punctuation rather than a
     // flat "hello". This is the only honest way to judge a voice.
@@ -293,14 +293,14 @@ async function voiceCommand(cfg: Config, args: string[]): Promise<void> {
 }
 
 /** Make the saved voice reach the always-listening loop, which loads its own config. */
-function restartServiceIfRunning(cfg: Config): string | null {
+async function restartServiceIfRunning(cfg: Config): Promise<string | null> {
     if (!daemonStatus().running) return null;
     if (serviceInstalled() && Bun.which("systemctl")) {
         const restarted = Bun.spawnSync(["systemctl", "--user", "restart", "nec.service"], { stdout: "ignore", stderr: "ignore" });
         return restarted.exitCode === 0 ? "background service restarted; any open conversation ended" : "could not restart the background service";
     }
     stopDaemon();
-    const started = startDaemon(cfg);
+    const started = await startDaemon(cfg);
     return started.ok ? "background service restarted; any open conversation ended" : started.detail;
 }
 

@@ -6,7 +6,7 @@ import { parseCommand } from "../brain/rules.ts";
 import { logConversation } from "../log.ts";
 import { learnIfDue } from "../memory.ts";
 import { runTool } from "../tools.ts";
-import { allWakeWords, autoHabitDue, learnWakeMishearing } from "../learning.ts";
+import { acceptWakeCase, allWakeWords, autoHabitDue, learnWakeMishearing, rejectWakeCandidate } from "../learning.ts";
 import type { Config } from "../config.ts";
 
 export interface WakeMatch {
@@ -231,10 +231,28 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
                 const wake = extractWake(heard.text, words);
                 wakeHit = wake.hit;
                 if (!wakeHit && !followUpOpen) {
-                    // A name that was almost heard becomes another accepted spelling. Only
-                    // source audio reaches this path; tool output never does.
-                    const learned = learnWakeMishearing(heard.text, words);
-                    if (learned) words = allWakeWords(cfg.wake.words);
+                    // A near-miss is only a candidate. It must recur on several days,
+                    // and the user confirms it here before it can wake the assistant.
+                    // Only source audio reaches this path; tool output never does.
+                    const sighting = learnWakeMishearing(heard.text, words);
+                    if (sighting?.ready) {
+                        opts.onStatus?.("awake");
+                        const candidate = sighting.case;
+                        await speak(cfg, `I keep hearing "${candidate.heard}" as my wake word. Should I add it?`);
+                        mic.flush();
+                        const answer = await mic.next({ waitMs: 5000 });
+                        const reply = answer ? transcribePcm(cfg, answer.pcm).text.trim() : "";
+                        if (/^(?:yes|yeah|yep|sure|okay|ok|please do|do it)\b/i.test(reply)) {
+                            acceptWakeCase(candidate.heard, candidate.corrected);
+                            words = allWakeWords(cfg.wake.words);
+                            await speak(cfg, "Okay. I'll listen for that too.");
+                        } else {
+                            // A no, or silence, discards it; it must be observed three
+                            // times again before we ask again.
+                            rejectWakeCandidate(candidate.heard, candidate.corrected);
+                            if (reply) await speak(cfg, "Okay, I won't use that.");
+                        }
+                    }
                     // Ordinary room conversation is not a command, but it is logged so the
                     // wake word can be tuned from real evidence.
                     logConversation({ heard: heard.text, accepted: false }, cfg.logs?.conversationMaxBytes);

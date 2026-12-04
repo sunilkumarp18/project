@@ -106,6 +106,18 @@ RestartSec=5
 WorkingDirectory=${join(import.meta.dir, "..")}
 StandardOutput=append:${DAEMON_LOG}
 StandardError=append:${DAEMON_LOG}
+# The assistant does not need privilege changes, kernel control or a writable
+# system tree. Keep the user service useful without giving a voice command a way
+# to widen its own reach.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+LockPersonality=yes
 
 [Install]
 WantedBy=default.target

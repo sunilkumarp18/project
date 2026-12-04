@@ -38,6 +38,7 @@ export interface JournalEntry {
     day: string;
     at: string;
     text: string;
+    seq?: number;
     createdAt?: number;
     source?: "observed";
 }

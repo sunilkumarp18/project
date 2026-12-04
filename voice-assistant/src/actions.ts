@@ -42,14 +42,8 @@ export function openApp(rawName: string): { ok: boolean; text: string } {
         return { ok: true, text: `Opened ${app.name}.` };
     }
 
-    // A bare command on PATH (e.g. "htop") is still worth trying.
-    const binary = name.toLowerCase().replace(/\s+/g, "-");
-    if (Bun.which(binary) && launch(binary, [])) {
-        lastOpened = { id: binary, name: binary, exec: binary, args: [] };
-        audit({ tool: "open_app", ok: true, detail: binary });
-        return { ok: true, text: `Opened ${binary}.` };
-    }
-
+    // Resolve only a real desktop entry. Falling back to an arbitrary PATH binary
+    // lets a misheard name launch something the user did not name.
     const near = searchApps(name, 3).map((entry) => entry.name);
     audit({ tool: "open_app", ok: false, detail: `not found: ${name}` });
     return {
@@ -108,7 +102,13 @@ export function closeApp(rawName: string): { ok: boolean; text: string } {
     const pronoun = /^(?:it|that|this|that one|the app|the application|the browser)$/i.test(name);
     const app = pronoun ? lastOpened : findApp(name);
     if (!app && pronoun) return { ok: false, text: "I'm not sure which app you mean. Which one should I close?" };
-    const candidates = app ? processNames(app) : [name.toLowerCase().replace(/\s+/g, "-")];
+    // Never scan /proc for an arbitrary spoken name: "close bash" must not kill
+    // whatever happens to own that process. Only applications we resolved close.
+    if (!app) {
+        audit({ tool: "close_app", ok: false, detail: `not an installed app: ${name}` });
+        return { ok: false, text: `I couldn't find an installed app called "${name}".` };
+    }
+    const candidates = processNames(app);
     for (const candidate of candidates) {
         const pids = pidsForProcess(candidate);
         if (!pids.length) continue;
@@ -122,8 +122,8 @@ export function closeApp(rawName: string): { ok: boolean; text: string } {
             Bun.sleepSync(100);
             remaining = remaining.filter((pid) => processAlive(pid, candidate.slice(0, 15)));
         }
-        if (app && lastOpened?.id === app.id) lastOpened = null;
-        const label = app?.name ?? candidate;
+        if (lastOpened?.id === app.id) lastOpened = null;
+        const label = app.name;
         if (remaining.length) {
             audit({ tool: "close_app", ok: true, detail: `${label} (${candidate}) still closing, pid ${remaining.join(",")}` });
             return { ok: true, text: `${label} is still closing.` };
@@ -132,12 +132,7 @@ export function closeApp(rawName: string): { ok: boolean; text: string } {
         return { ok: true, text: `Closed ${label}.` };
     }
     audit({ tool: "close_app", ok: false, detail: `not running: ${name}` });
-    return {
-        ok: false,
-        text: app
-            ? `${app.name} doesn't seem to be running.`
-            : `I couldn't find an app called "${name}" that is running.`,
-    };
+    return { ok: false, text: `${app.name} doesn't seem to be running.` };
 }
 
 /** Open a file or folder in its default desktop application. */

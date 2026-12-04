@@ -3,9 +3,9 @@ import { parseCommand, summarize, noteFile, noteDir, forgetPaths } from "./rules
 import { forgetLastMemory, forgetSkill, learnFromTurn, learnIfDue, matchLearnedSkill, memoryPrompt, newestMemoryAt, rememberSkill } from "../memory.ts";
 import {
     clearPending, correctionBrowser, curiosityQuestion, detectCorrection, fewShotPrompt, finishUnresolved, forgetRoutine,
-    consolidateIfDue, correctionsPrompt, describeSteps, forgetLastLearning, forgetLearning, habitSuggestion, lastTurn, matchRoutine, noteLastTurn,
+    consolidateInBackground, correctionsPrompt, describeSteps, forgetLastLearning, forgetLearning, habitSuggestion, lastTurn, loadLearning, matchRoutine, noteLastTurn,
     noteRoutineUse, openUnresolved, recordCorrection, recordExample, recordUnresolved, routinesPrompt,
-    isHighRiskTool, newestLearningAt, saveRoutine, setPendingRoutine, takeHabitReply, takePendingRoutine, takeUnresolvedAnswer, unresolvedQuestion,
+    isHighRiskTool, newestLearningAt, saveRoutine, setPendingApproval, setPendingRoutine, takeHabitReply, takePendingApproval, takePendingRoutine, takeUnresolvedAnswer, unresolvedQuestion,
     answerCuriosity, askUnresolvedLater, unresolvedSaved, newestCuriosityAt, forgetLastCuriosity, type Routine, type RoutineStep,
 } from "../learning.ts";
 import { TOOL_SPEC, runTool } from "../tools.ts";
@@ -222,6 +222,13 @@ function isConfirmation(text: string): boolean {
     return !tail || /^(?:do|it|do it|do that|that|go ahead|now|then|okay|ok|thing|of course)$/i.test(tail);
 }
 
+/** A correction only makes sense just after the action it is correcting. */
+function recentLastTurn(turn: ReturnType<typeof lastTurn>): boolean {
+    if (!turn) return false;
+    const when = Date.parse(turn.at.replace(" ", "T"));
+    return Number.isFinite(when) && Date.now() - when <= 5 * 60 * 1000;
+}
+
 /** Greetings are conversation, not an unknown command to teach. */
 function smallTalkAnswer(text: string): string | null {
     const t = text.trim().replace(/[.!?]+$/, "").replace(/\s+/g, " ").toLowerCase();
@@ -311,11 +318,13 @@ export async function runTurn(
     // "yes" (perhaps answering a curiosity or habit question) could execute an old
     // delete/write target.
     const pendingAtStart = takePendingRoutine();
-    if (pendingAtStart && !isConfirmation(userText)) clearPending();
+    const pendingApprovalAtStart = takePendingApproval();
+    if ((pendingAtStart || pendingApprovalAtStart) && !isConfirmation(userText)) clearPending();
     // Daily maintenance runs before every branch, so routine-only, correction-only
-    // and habit-only days still get their once-a-day consolidation.
+    // and habit-only days still get their once-a-day consolidation. Consolidation
+    // is deliberately off the response path: it can wait on the local model.
     learnIfDue(cfg);
-    await consolidateIfDue(cfg);
+    consolidateInBackground(cfg);
     const reply = (answer: string, backend = "rules", unresolved?: string, followUp = true): Turn => {
         const withHabit = !followUp || /[?]$/.test(answer.trim()) ? answer : (() => {
             // A deferred "what should I do when you say X?" must come before the
@@ -325,6 +334,12 @@ export async function runTurn(
             if (unresolved) return `${answer} ${unresolved.question}`;
             const habit = habitSuggestion();
             if (habit) return `${answer} ${habit.question}`;
+            // Do not pitch an app after a delete/write: the user is looking at the
+            // result, not at the curiosities of the installed software.
+            const destructive = calls.some((call) =>
+                ["remove_path", "write_file", "create_files", "create_directory"].includes(call.tool),
+            );
+            if (destructive) return answer;
             const curious = curiosityQuestion();
             return curious ? `${answer} ${curious}` : answer;
         })();
@@ -377,10 +392,22 @@ export async function runTurn(
     /** Ask before every high-risk execution, including paraphrases the model invents. */
     const askHighRisk = (tool: string, args: Record<string, unknown>, phrase = userText): Turn | null => {
         if (!isHighRiskTool(tool)) return null;
-        const routine = saveRoutine(phrase, [{ tool, args }], source);
-        if (!routine) return null;
-        setPendingRoutine(routine);
-        return reply(`That would ${describeSteps(routine.steps)}. Should I?`, "rules");
+        // Hold the one-off action in the pending slot. Saving a routine for every
+        // delete/write request filled the notebook with confirmation scaffolding.
+        setPendingApproval(tool, args, phrase);
+        return reply(`That would ${describeSteps([{ tool, args }])}. Should I?`, "rules");
+    };
+
+    const runMatchedRoutine = (routine: Routine): Turn => {
+        // An exact routine phrase is a new command even if an unrelated deferred
+        // question is waiting for an answer.
+        clearPending();
+        if (routine.risk === "high") {
+            setPendingRoutine(routine);
+            return reply(`That routine includes ${describeSteps(routine.steps)}. Should I run it?`, "rules");
+        }
+        const result = runSteps(routine);
+        return reply(result.text, "rules");
     };
 
     const finishModelAnswer = (answer: string, backend: string): Turn => {
@@ -396,7 +423,8 @@ export async function runTurn(
     // 1. A correction is about the action just taken, so it wins over everything else.
     const correction = detectCorrection(userText);
     const previous = lastTurn();
-    if (correction && previous) {
+    const unresolvedPending = loadLearning().pending?.kind === "unresolved";
+    if (correction && previous && recentLastTurn(previous) && !unresolvedPending) {
         let correctedTool: string | undefined;
         let correctedArgs: Record<string, unknown> | undefined;
         const browser = correctionBrowser(userText);
@@ -458,6 +486,19 @@ export async function runTurn(
         // non-confirmation, so this branch only has a real yes/no to handle.
     }
 
+    const waitingApproval = takePendingApproval();
+    if (waitingApproval) {
+        if (YES.test(userText)) {
+            clearPending();
+            const result = execute(waitingApproval.tool, waitingApproval.args, waitingApproval.phrase, false, true);
+            return reply(`Okay. ${result.text}`, "rules");
+        }
+        if (NO.test(userText)) {
+            clearPending();
+            return reply("Okay, I won't do it.", "rules");
+        }
+    }
+
     // 3. A suggestion from the audit log is only a suggestion until the user says yes.
     const habitReply = takeHabitReply(userText);
     if (habitReply) {
@@ -476,6 +517,11 @@ export async function runTurn(
     // after yes/no confirmations above, so "okay" can still mean "run it".
     const smallTalk = smallTalkAnswer(userText);
     if (smallTalk) return reply(smallTalk, "rules");
+
+    // 3d. An exact routine phrase wins over a deferred question. Otherwise saying
+    // "work mode" while the assistant is waiting for its definition does nothing.
+    const routine = matchRoutine(userText);
+    if (routine) return runMatchedRoutine(routine);
 
     // 4. The answer to "what should I do when you say X?" becomes a macro.
     // The assistant just asked what the phrase should mean, so the next turn is
@@ -544,17 +590,6 @@ export async function runTurn(
         return reply(question ?? "I haven't found anything new worth asking about.", "rules");
     }
 
-    // 8. One phrase, several tools. High risk still asks first.
-    const routine = matchRoutine(userText);
-    if (routine) {
-        if (routine.risk === "high") {
-            setPendingRoutine(routine);
-            return reply(`That routine includes ${describeSteps(routine.steps)}. Should I run it?`, "rules");
-        }
-        const result = runSteps(routine);
-        return reply(result.text, "rules");
-    }
-
     const early = parseCommand(userText);
     if (early?.kind === "exit") {
         return { answer: "Goodbye.", backend: "rules", calls };
@@ -563,14 +598,10 @@ export async function runTurn(
     // new routine. "However many times learned" must not mean "never ask again".
     const learnedSkill = matchLearnedSkill(userText);
     if (learnedSkill && isHighRiskTool(learnedSkill.tool)) {
-        const routine = saveRoutine(userText, [{ tool: learnedSkill.tool, args: learnedSkill.args }], source);
-        if (routine) {
-            // The replay skill is superseded by the risk-aware routine; otherwise the
-            // old unconfirmed replay path would shadow this confirmation forever.
-            forgetSkill(userText);
-            setPendingRoutine(routine);
-            return reply(`I learned that before: ${describeSteps(routine.steps)}. Should I run it?`, "rules");
-        }
+        // Do not create a routine just to hold the confirmation. The skill remains,
+        // so the same request asks again next time as well.
+        setPendingApproval(learnedSkill.tool, learnedSkill.args, userText);
+        return reply(`I learned that before: ${describeSteps([{ tool: learnedSkill.tool, args: learnedSkill.args }])}. Should I run it?`, "rules");
     }
     // A plain no is an answer, not an unknown request worth teaching.
     if (/^(?:no|nope|no thanks|not now|skip|cancel|never ?mind|nothing)$/i.test(userText.trim())) {

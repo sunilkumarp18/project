@@ -75,6 +75,8 @@ const FILLERS = [
     /^(?:and|then|now|next|also|so|alright|ok|okay)[,]?\s+/i,
     /^(can|could|would)\s+you\s+(please\s+)?/i,
     /^please\s+/i,
+    // "I said set a timer" is a repeated command, not a correction.
+    /^i\s+said\s+/i,
     /\s+please$/i,
 ];
 

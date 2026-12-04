@@ -41,6 +41,8 @@ export interface Unresolved {
     askedAt: number;
     status: "open" | "taught" | "dismissed";
     source: Source;
+    /** Last time this was asked, so an ignored question is not repeated every turn. */
+    lastAskedAt?: number;
     seq?: number;
     createdAt?: number;
 }
@@ -105,6 +107,10 @@ export interface WakeCase {
     at: string;
     count: number;
     source: "voice";
+    /** A candidate has been heard but is not a wake word until confirmed. */
+    status?: "candidate" | "accepted";
+    /** Distinct days on which the candidate was heard. */
+    days?: string[];
     seq?: number;
     createdAt?: number;
 }
@@ -122,6 +128,7 @@ export interface Curiosity {
 export type Pending =
     | { kind: "unresolved"; id: string; askedAt: number }
     | { kind: "routine"; id: string; askedAt: number }
+    | { kind: "approval"; tool: string; args: Record<string, unknown>; phrase: string; askedAt: number }
     | { kind: "habit"; id: string; askedAt: number }
     | { kind: "curiosity"; id: string; askedAt: number };
 
@@ -441,12 +448,20 @@ export function askUnresolvedLater(): { item: Unresolved; question: string } | n
         if (!pendingExpired(l.pending)) return null;
         clearPending();
     }
-    const item = l.unresolved.find((u) => u.status === "open" && Date.now() - u.askedAt > 5_000);
+    const now = Date.now();
+    const item = l.unresolved.find((u) =>
+        u.status === "open" &&
+        now - u.askedAt > 5_000 &&
+        (!u.lastAskedAt || now - u.lastAskedAt > 10 * 60 * 1000),
+    );
     if (!item) return null;
     mutate((state) => {
         const found = state.unresolved.find((u) => u.id === item.id);
-        if (found) found.askedAt = Date.now();
-        state.pending = { kind: "unresolved", id: item.id, askedAt: Date.now() };
+        if (found) {
+            found.lastAskedAt = now;
+            found.seq = nextSeq(state);
+        }
+        state.pending = { kind: "unresolved", id: item.id, askedAt: now };
     });
     return { item, question: unresolvedQuestion(item) };
 }
@@ -610,13 +625,33 @@ export function takePendingRoutine(): Routine | null {
     return l.routines.find((r) => r.id === l.pending?.id) ?? null;
 }
 
+/**
+ * A one-off risky request gets a temporary approval slot, not a saved routine.
+ * This keeps "delete reports" from adding a routine per confirmation.
+ */
+export function setPendingApproval(tool: string, args: Record<string, unknown>, phrase: string): void {
+    mutate((l) => {
+        l.pending = { kind: "approval", tool, args: cleanArgs(args), phrase: clampText(phrase, 240), askedAt: Date.now() };
+    });
+}
+
+export function takePendingApproval(): { tool: string; args: Record<string, unknown>; phrase: string } | null {
+    const l = readLearning();
+    if (!l.pending || l.pending.kind !== "approval") return null;
+    if (pendingExpired(l.pending)) {
+        mutate((state) => { state.pending = null; });
+        return null;
+    }
+    return { tool: l.pending.tool, args: l.pending.args, phrase: l.pending.phrase };
+}
+
 export function clearPending(): void {
     mutate((l) => { l.pending = null; });
 }
 
 /** A pending question that was never answered must not silence future suggestions. */
 function pendingExpired(p: NonNullable<LearningFile["pending"]>): boolean {
-    const ttl = p.kind === "routine" ? 2 * 60 * 1000
+    const ttl = p.kind === "routine" || p.kind === "approval" ? 2 * 60 * 1000
         : p.kind === "habit" ? 5 * 60 * 1000
         : p.kind === "curiosity" ? 10 * 60 * 1000
         : 30 * 60 * 1000;
@@ -635,17 +670,21 @@ export function routinesPrompt(limit = 8): string {
 
 export function detectCorrection(text: string): { corrected: string; wrong?: string } | null {
     const clean = text.trim().replace(/\s+/g, " ");
-    let m = clean.match(/^(?:no[,]?\s+)?(?:i\s+)?(?:meant|mean|said)\s+(.+?)(?:[, ]+not\s+(.+))?$/i);
+    // Negations such as "no, not now" are answers, not corrections. They must
+    // never be converted into "corrected: no".
+    const negation = /^(?:now|yet|today|tonight|anymore|any ?more|that|this|it|him|her|them|here|there|one|the one)\b/i;
+    // "I meant X" is an explicit correction. "I said X" is usually a repeated
+    // command ("I said set a timer"), so the parser strips it and runs it.
+    let m = clean.match(/^(?:no[,]?\s+)?(?:i\s+)?(?:meant|mean)\s+(.+?)(?:[, ]+not\s+(.+))?$/i);
     if (m) return { corrected: m[1].trim(), ...(m[2] ? { wrong: m[2].trim() } : {}) };
     m = clean.match(/^(?:no[,]?\s+)?not\s+(.+?)[, ]+(.+)$/i);
-    if (m) return { corrected: m[2].trim(), wrong: m[1].trim() };
+    if (m && !negation.test(m[1].trim())) return { corrected: m[2].trim(), wrong: m[1].trim() };
     m = clean.match(/^(?:no[,]?\s+)?(.+?)[, ]+not\s+(.+)$/i);
-    if (m && /^(?:no\b|brave|chrome|firefox|chromium|edge|spotify)/i.test(clean)) {
+    if (m && !negation.test(m[2].trim()) && /^(?:no\b|brave|chrome|firefox|chromium|edge|opera|vivaldi|spotify)/i.test(clean)) {
         return { corrected: m[1].trim(), wrong: m[2].trim() };
     }
     return null;
 }
-
 const BROWSERS = /\b(brave|chrome|google\s+chrome|firefox|chromium|edge|opera|vivaldi)\b/i;
 
 export function recordCorrection(input: {
@@ -912,12 +951,19 @@ function editDistance(a: string, b: string): number {
 }
 
 /**
- * A wake word that was almost heard becomes a new accepted spelling. Only source
- * audio text is passed here; the correction is stored with its timestamp.
+ * A near-miss is only a candidate: it must be heard on at least two days and
+ * three times, and the listener asks before it becomes an accepted wake word.
+ * This stops a TV or a colleague from teaching a name from one stray sentence.
  */
-export function learnWakeMishearing(heard: string, wakeWords: string[]): WakeCase | null {
+export interface WakeSighting {
+    case: WakeCase;
+    ready: boolean;
+}
+
+export function learnWakeMishearing(heard: string, wakeWords: string[], now = new Date()): WakeSighting | null {
     const spoken = tokens(heard);
     if (!spoken.length || spoken[0].length < 3) return null;
+    const day = dayKey(now);
     for (const wanted of wakeWords) {
         const target = tokens(wanted);
         if (!target.length) continue;
@@ -930,25 +976,64 @@ export function learnWakeMishearing(heard: string, wakeWords: string[]): WakeCas
         const phraseClose = editDistance(candidate, target.join(" ")) <= 2;
         if (!(soundMatch || close || phraseClose)) continue;
         if (norm(candidate) === norm(wanted)) return null;
-        return mutate((l) => {
+        const sighting = mutate((l) => {
             const existing = l.wake.find((w) => w.heard === candidate && w.corrected === wanted);
             if (existing) {
+                // Once accepted there is nothing to learn; a candidate keeps its count.
+                if (existing.status !== "candidate") return null;
                 existing.count += 1;
-                existing.at = stamp();
+                existing.at = stamp(now);
                 existing.seq = nextSeq(l);
-                return existing;
+                existing.days = [...new Set([...(existing.days ?? []), day])];
+                const ready = existing.count >= 3 && existing.days.length >= 2;
+                if (ready) logLearn(`wake candidate ready: "${candidate}" for "${wanted}"`);
+                return { case: existing, ready };
             }
-            const item: WakeCase = { heard: candidate, corrected: wanted, at: stamp(), count: 1, source: "voice", seq: nextSeq(l), createdAt: Date.now() };
+            const item: WakeCase = {
+                heard: candidate,
+                corrected: wanted,
+                at: stamp(now),
+                count: 1,
+                source: "voice",
+                status: "candidate",
+                days: [day],
+                seq: nextSeq(l),
+                createdAt: now.getTime(),
+            };
             l.wake.unshift(item);
-            logLearn(`wake: heard "${candidate}" for "${wanted}"`);
-            return item;
+            logLearn(`wake candidate: heard "${candidate}" for "${wanted}"`);
+            return { case: item, ready: false };
         });
+        return sighting;
     }
     return null;
 }
 
+/** Turn a confirmed candidate into an accepted spelling. */
+export function acceptWakeCase(heard: string, corrected?: string): WakeCase | null {
+    return mutate((l) => {
+        const item = l.wake.find((w) => w.heard === heard && (!corrected || w.corrected === corrected) && w.status === "candidate");
+        if (!item) return null;
+        item.status = "accepted";
+        item.at = stamp();
+        item.seq = nextSeq(l);
+        logLearn(`wake accepted: "${item.heard}" for "${item.corrected}"`);
+        return item;
+    });
+}
+
+/** Discard a candidate after the user says no, or when a confirmation is ignored. */
+export function rejectWakeCandidate(heard: string, corrected?: string): number {
+    return mutate((l) => {
+        const before = l.wake.length;
+        l.wake = l.wake.filter((w) => !(w.heard === heard && (!corrected || w.corrected === corrected) && w.status === "candidate"));
+        if (before !== l.wake.length) logLearn(`wake rejected: "${heard}"`);
+        return before - l.wake.length;
+    });
+}
+
 export function learnedWakeWords(): string[] {
-    return [...new Set(readLearning().wake.map((w) => w.heard))];
+    return [...new Set(readLearning().wake.filter((w) => w.status !== "candidate").map((w) => w.heard))];
 }
 
 export function allWakeWords(configWords: string[]): string[] {
@@ -1063,12 +1148,37 @@ export async function consolidateIfDue(cfg: Config, force = false): Promise<{ ra
     }
 }
 
+/**
+ * Start the once-a-day compaction without making the user's next request wait on
+ * the local model. Only one background run is allowed per process.
+ */
+let consolidationInFlight = false;
+export function consolidateInBackground(cfg: Config): void {
+    if (consolidationInFlight) return;
+    consolidationInFlight = true;
+    void consolidateIfDue(cfg)
+        .catch(() => { /* maintenance must never break a turn */ })
+        .finally(() => { consolidationInFlight = false; });
+}
+
 /* ---------------------------------------------------------------- curiosity */
 
 const COMMON_APPS = new Set([
     "firefox", "google chrome", "chromium", "brave web browser", "files", "nautilus", "terminal", "settings",
     "system monitor", "disks", "software", "help", "image viewer", "document viewer", "text editor", "calculator",
 ]);
+
+/**
+ * Skip command-line helpers, plugin shims and runtime tools. ImageMagick's desktop
+ * entry, for example, is named "ImageMagick (color depth=q16)" and is not something
+ * a person wants to be asked about after deleting a file.
+ */
+function curiosityWorthy(app: { name: string; terminal: boolean; categories: string[] }): boolean {
+    if (app.terminal) return false;
+    if (/\([^)]*\)|\b(?:color depth|imagemagick|ffmpeg|gstreamer|python|java|node|qt|gtk|helper|service|daemon|plugin|backend)\b/i.test(app.name)) return false;
+    if (app.categories.some((category) => /^(?:Development|System|Utility|Settings|ConsoleOnly)$/i.test(category))) return false;
+    return true;
+}
 
 /** Does a user-authored fact/activity/skill already mention this installed app? */
 function appMentioned(text: string, app: string): boolean {
@@ -1103,7 +1213,11 @@ export function curiosityQuestion(force = false): string | null {
         ]),
         ...l.curiosity.map((c) => c.app),
     ];
-    const app = loadApps().find((a) => !COMMON_APPS.has(a.name.toLowerCase()) && !mentioned.some((text) => appMentioned(text, a.name)));
+    const app = loadApps().find((a) =>
+        curiosityWorthy(a) &&
+        !COMMON_APPS.has(a.name.toLowerCase()) &&
+        !mentioned.some((text) => appMentioned(text, a.name)),
+    );
     if (!app) return null;
     mutate((state) => {
         state.curiosity.unshift({ app: app.name, at: stamp(), asked: true, source: "read-only", seq: nextSeq(state), createdAt: Date.now() });
@@ -1306,7 +1420,9 @@ export function learningReport(): string {
     }
     if (l.wake.length) {
         lines.push("", "wake spellings learned:");
-        for (const w of l.wake.slice(0, 8)) lines.push(`  "${w.heard}" → ${w.corrected} [${w.source}]`);
+        for (const w of l.wake.slice(0, 8)) {
+            lines.push(`  "${w.heard}" → ${w.corrected} [${w.source}]${w.status === "candidate" ? " (candidate, unconfirmed)" : ""}`);
+        }
     }
     if (l.curiosity.length) {
         lines.push("", "curiosity questions:");

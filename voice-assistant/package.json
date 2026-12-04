@@ -12,7 +12,8 @@
     "ask": "bun src/cli.ts ask",
     "doctor": "bun src/cli.ts doctor",
     "setup": "bash scripts/setup.sh",
-    "index": "bun src/cli.ts index --rebuild"
+    "index": "bun src/cli.ts index --rebuild",
+    "test": "bun test"
   },
   "engines": {
     "bun": ">=1.1.0"
