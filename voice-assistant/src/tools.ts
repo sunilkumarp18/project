@@ -9,11 +9,13 @@ import { audit, canRead, canRemove, canWrite, isDenied, realPath } from "./polic
 import { ensureIndex, searchIndex, type DirIndex } from "./indexer.ts";
 import {
     closeApp, openApp, openPath, openUrl, setBrightness, setBluetooth, setMute, setVolume, setWifi,
+    setNightLight, setLocation, setDarkMode, setDoNotDisturb, setPowerProfile, setTouchpad,
+    setTapToClick, setAirplaneMode, setRadios, setAutoBrightness, setNaturalScroll,
     systemStatus, startTimer, listTimers, lockScreen, notify,
 } from "./actions.ts";
 import { loadApps, searchApps } from "./apps.ts";
 import { forgetPlace, rememberPlace } from "./memory.ts";
-import type { InfoTopic } from "./systeminfo.ts";
+import { brightnessPercent, type InfoTopic } from "./systeminfo.ts";
 import type { Config } from "./config.ts";
 
 export type ToolName =
@@ -36,6 +38,17 @@ export type ToolName =
     | "set_brightness"
     | "set_wifi"
     | "set_bluetooth"
+    | "set_radios"
+    | "set_airplane"
+    | "set_location"
+    | "set_night_light"
+    | "set_dark_mode"
+    | "set_do_not_disturb"
+    | "set_power_profile"
+    | "set_touchpad"
+    | "set_tap_to_click"
+    | "set_auto_brightness"
+    | "set_natural_scroll"
     | "system_status"
     | "set_timer"
     | "list_timers"
@@ -568,17 +581,52 @@ export function runTool(cfg: Config, name: string, args: Record<string, unknown>
         case "list_apps":
             return toolListApps(cfg, { query: a.query as string | undefined, limit: a.limit as number | undefined });
         case "open_url":
-            return openUrl(String(a.url ?? ""));
+            return openUrl(String(a.url ?? ""), a.browser ? String(a.browser) : undefined);
         case "set_volume":
             return setVolume({ percent: a.percent as number | undefined, delta: a.delta as number | undefined });
         case "set_mute":
             return setMute(Boolean(a.muted ?? true));
-        case "set_brightness":
-            return setBrightness(Number(a.percent ?? 50));
+        case "set_brightness": {
+            if (a.percent === undefined && a.delta === undefined) return systemStatus("brightness");
+            if (a.delta !== undefined) {
+                const current = brightnessPercent();
+                if (current === null) return { ok: false, text: "I can't read the current brightness on this screen." };
+                return setBrightness(current + Number(a.delta));
+            }
+            return setBrightness(Number(a.percent));
+        }
         case "set_wifi":
             return setWifi(Boolean(a.enabled ?? true));
         case "set_bluetooth":
             return setBluetooth(Boolean(a.enabled ?? true));
+        case "set_radios":
+            return setRadios({
+                wifi: a.wifi === undefined ? undefined : Boolean(a.wifi),
+                bluetooth: a.bluetooth === undefined ? undefined : Boolean(a.bluetooth),
+            });
+        case "set_airplane":
+            return setAirplaneMode(Boolean(a.enabled ?? true));
+        case "set_location":
+            return setLocation(Boolean(a.enabled ?? true));
+        case "set_night_light":
+            return setNightLight(
+                a.enabled === undefined ? undefined : Boolean(a.enabled),
+                a.temperature === undefined ? undefined : Number(a.temperature),
+            );
+        case "set_dark_mode":
+            return setDarkMode(Boolean(a.enabled ?? true));
+        case "set_do_not_disturb":
+            return setDoNotDisturb(Boolean(a.enabled ?? true));
+        case "set_power_profile":
+            return setPowerProfile(String(a.profile ?? "balanced"));
+        case "set_touchpad":
+            return setTouchpad(Boolean(a.enabled ?? true));
+        case "set_tap_to_click":
+            return setTapToClick(Boolean(a.enabled ?? true));
+        case "set_auto_brightness":
+            return setAutoBrightness(Boolean(a.enabled ?? true));
+        case "set_natural_scroll":
+            return setNaturalScroll(Boolean(a.enabled ?? true));
         case "system_status":
             return systemStatus((a.topic as InfoTopic | undefined) ?? "all");
         case "set_timer":
@@ -608,13 +656,24 @@ export const TOOL_SPEC = `Tools (JSON args):
 - create_files {"dir": string, "names"?: string[], "content"?: string} — make one or more files inside a folder (same write rules).
 - remove_path {"path": string, "recursive"?: boolean} — delete a file, or a folder and everything in it (rm -rf). Same write rules.
 - list_apps {"query"?: string, "limit"?: number} — which applications are installed.
-- open_url {"url": string} — open a web address in the browser.
+- open_url {"url": string, "browser"?: string} — open a web address in the default browser, or in a named browser (brave, chrome, firefox).
 - set_volume {"percent"?: number, "delta"?: number} — set or change volume; no args reads it.
 - set_mute {"muted": boolean} — mute or unmute sound.
-- set_brightness {"percent": number} — set screen brightness, if the backlight allows it.
+- set_brightness {"percent"?: number, "delta"?: number} — set, raise or lower the actual screen backlight; no args reads it.
 - set_wifi {"enabled": boolean} — turn the Wi-Fi radio on or off.
 - set_bluetooth {"enabled": boolean} — turn Bluetooth on or off.
-- system_status {"topic"?: "all"|"battery"|"wifi"|"time"|"disk"|"memory"|"cpu"|"brightness"|"volume"|"machine"} — battery, wifi network and IP, clock, disk space, memory, load and temperature, brightness, volume.
+- set_radios {"wifi"?: boolean, "bluetooth"?: boolean} — change both radios in one request.
+- set_airplane {"enabled": boolean} — airplane mode: Wi-Fi and Bluetooth together.
+- set_location {"enabled": boolean} — GNOME location services.
+- set_night_light {"enabled"?: boolean, "temperature"?: number} — night light on/off, optionally in kelvin.
+- set_dark_mode {"enabled": boolean} — dark or light appearance.
+- set_do_not_disturb {"enabled": boolean} — hide notification banners.
+- set_power_profile {"profile": "balanced"|"power-saver"|"performance"} — laptop power profile.
+- set_touchpad {"enabled": boolean} — touchpad on/off.
+- set_tap_to_click {"enabled": boolean} — tap-to-click on the touchpad.
+- set_auto_brightness {"enabled": boolean} — automatic screen brightness.
+- set_natural_scroll {"enabled": boolean} — two-finger scrolling direction.
+- system_status {"topic"?: "all"|"battery"|"wifi"|"bluetooth"|"time"|"disk"|"memory"|"cpu"|"brightness"|"volume"|"machine"} — battery, wifi network and IP, Bluetooth devices, clock, disk space, memory, load and temperature, brightness, volume.
 - set_timer {"minutes"?: number, "seconds"?: number, "label"?: string} — announce when time is up.
 - list_timers {} — which timers are running.
 - lock_screen {} — lock the session.

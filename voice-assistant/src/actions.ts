@@ -8,14 +8,23 @@ import { systemReport, type InfoTopic } from "./systeminfo.ts";
 
 const TIMERS_FILE = join(DATA_DIR, "timers.json");
 
+/** The last app this process launched, so "close it" has an unambiguous target. */
+let lastOpened: { id: string; name: string; exec: string; args: string[] } | null = null;
+
 function run(cmd: string, args: string[]): { ok: boolean; out: string } {
     const res = spawnSync(cmd, args, { encoding: "utf8", timeout: 8000 });
     return { ok: res.status === 0, out: `${res.stdout ?? ""}${res.stderr ?? ""}`.trim() };
 }
 
-function launch(cmd: string, args: string[]): void {
-    const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
-    child.unref();
+function launch(cmd: string, args: string[]): boolean {
+    try {
+        const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
+        if (!child.pid) return false;
+        child.unref();
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /**
@@ -28,14 +37,15 @@ export function openApp(rawName: string): { ok: boolean; text: string } {
 
     const app = findApp(name);
     if (app && launchApp(app)) {
+        lastOpened = { id: app.id, name: app.name, exec: app.exec, args: app.args };
         audit({ tool: "open_app", ok: true, detail: `${app.name} (${app.id})` });
         return { ok: true, text: `Opened ${app.name}.` };
     }
 
     // A bare command on PATH (e.g. "htop") is still worth trying.
     const binary = name.toLowerCase().replace(/\s+/g, "-");
-    if (Bun.which(binary)) {
-        launch(binary, []);
+    if (Bun.which(binary) && launch(binary, [])) {
+        lastOpened = { id: binary, name: binary, exec: binary, args: [] };
         audit({ tool: "open_app", ok: true, detail: binary });
         return { ok: true, text: `Opened ${binary}.` };
     }
@@ -65,21 +75,61 @@ function processNames(app: { exec: string; id: string; name: string }): string[]
     return [...names].filter((n) => n.length > 1);
 }
 
+/** A zombie has already exited; its /proc entry is just waiting to be reaped. */
+function processAlive(pid: number, comm: string): boolean {
+    try {
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        const close = stat.lastIndexOf(")");
+        const state = close >= 0 ? stat.slice(close + 2, close + 3) : "";
+        if (state === "Z" || state === "X") return false;
+        return readFileSync(`/proc/${pid}/comm`, "utf8").trim() === comm;
+    } catch {
+        return false;
+    }
+}
+
+/** Linux truncates comm to 15 bytes, so match on that exact value, not the full path. */
+function pidsForProcess(candidate: string): number[] {
+    const comm = candidate.slice(0, 15);
+    const found: number[] = [];
+    try {
+        for (const entry of readdirSync("/proc")) {
+            if (!/^\d+$/.test(entry)) continue;
+            if (processAlive(Number(entry), comm)) found.push(Number(entry));
+        }
+    } catch { /* no /proc is not a Linux desktop */ }
+    return found;
+}
+
 /** Close an application by the name a person would say. Exact process names only. */
 export function closeApp(rawName: string): { ok: boolean; text: string } {
     const name = rawName.trim().replace(/\s+/g, " ");
     if (!name) return { ok: false, text: "Refused: no application name given" };
-    if (!Bun.which("pkill") || !Bun.which("pgrep")) return { ok: false, text: "Closing apps needs pkill and pgrep." };
-    const app = findApp(name);
+    const pronoun = /^(?:it|that|this|that one|the app|the application|the browser)$/i.test(name);
+    const app = pronoun ? lastOpened : findApp(name);
+    if (!app && pronoun) return { ok: false, text: "I'm not sure which app you mean. Which one should I close?" };
     const candidates = app ? processNames(app) : [name.toLowerCase().replace(/\s+/g, "-")];
     for (const candidate of candidates) {
-        const running = spawnSync("pgrep", ["-x", candidate], { encoding: "utf8" });
-        if (running.status !== 0) continue;
-        const killed = spawnSync("pkill", ["-TERM", "-x", candidate], { encoding: "utf8" });
-        if (killed.status === 0) {
-            audit({ tool: "close_app", ok: true, detail: `${app?.name ?? candidate} (${candidate})` });
-            return { ok: true, text: `Closed ${app?.name ?? candidate}.` };
+        const pids = pidsForProcess(candidate);
+        if (!pids.length) continue;
+        for (const pid of pids) {
+            try {
+                process.kill(pid, "SIGTERM");
+            } catch { /* it may have exited already */ }
         }
+        let remaining = pids.filter((pid) => processAlive(pid, candidate.slice(0, 15)));
+        for (let i = 0; i < 30 && remaining.length; i++) {
+            Bun.sleepSync(100);
+            remaining = remaining.filter((pid) => processAlive(pid, candidate.slice(0, 15)));
+        }
+        if (app && lastOpened?.id === app.id) lastOpened = null;
+        const label = app?.name ?? candidate;
+        if (remaining.length) {
+            audit({ tool: "close_app", ok: true, detail: `${label} (${candidate}) still closing, pid ${remaining.join(",")}` });
+            return { ok: true, text: `${label} is still closing.` };
+        }
+        audit({ tool: "close_app", ok: true, detail: `${label} (${candidate}, pid ${pids.join(",")})` });
+        return { ok: true, text: `Closed ${label}.` };
     }
     audit({ tool: "close_app", ok: false, detail: `not running: ${name}` });
     return {
@@ -95,16 +145,27 @@ export function openPath(path: string): { ok: boolean; text: string } {
     const target = path.trim();
     if (!target) return { ok: false, text: "Refused: no path given" };
     if (!Bun.which("xdg-open")) return { ok: false, text: "Opening files needs xdg-open, which is not installed." };
-    launch("xdg-open", [target]);
+    if (!launch("xdg-open", [target])) return { ok: false, text: `I couldn't open ${collapseHome(target)}.` };
     audit({ tool: "open_path", ok: true, detail: collapseHome(target) });
     return { ok: true, text: `Opened ${collapseHome(target)}.` };
 }
 
-export function openUrl(url: string): { ok: boolean; text: string } {
+export function openUrl(url: string, browser?: string): { ok: boolean; text: string } {
     const clean = url.trim();
     const target = /^https?:\/\//i.test(clean) ? clean : `https://${clean}`;
     if (!/^https?:\/\/[^\s]+\.[^\s]+/i.test(target)) return { ok: false, text: "Refused: that does not look like a web address" };
-    launch("xdg-open", [target]);
+    if (browser?.trim()) {
+        const app = findApp(browser.trim());
+        if (!app) return { ok: false, text: `I couldn't find a browser called "${browser}" to open it in.` };
+        // The URL as a normal argument opens a tab in Chrome, Brave, Chromium and Firefox.
+        if (!launch(app.exec, [...app.args, target])) {
+            return { ok: false, text: `I couldn't start ${app.name} to open ${target}.` };
+        }
+        lastOpened = { id: app.id, name: app.name, exec: app.exec, args: app.args };
+        audit({ tool: "open_url", ok: true, detail: `${target} in ${app.name}` });
+        return { ok: true, text: `Opened ${target} in ${app.name}.` };
+    }
+    if (!launch("xdg-open", [target])) return { ok: false, text: `I couldn't start the default browser for ${target}.` };
     audit({ tool: "open_url", ok: true, detail: target });
     return { ok: true, text: `Opened ${target}.` };
 }
@@ -138,82 +199,308 @@ export function setMute(muted: boolean): { ok: boolean; text: string } {
     return { ok: true, text: muted ? "Sound muted." : "Sound unmuted." };
 }
 
-function readFileSafe(path: string): string | null {
+function backlights(): Array<{ dev: string; max: number }> {
     try {
-        return readFileSync(path, "utf8").trim();
+        return readdirSync("/sys/class/backlight").flatMap((dev) => {
+            try {
+                const max = Number(readFileSync(`/sys/class/backlight/${dev}/max_brightness`, "utf8").trim());
+                return Number.isFinite(max) && max > 0 ? [{ dev, max }] : [];
+            } catch {
+                return [];
+            }
+        });
     } catch {
-        return null;
+        return [];
     }
 }
 
-/** Screen brightness, through the first mechanism this machine actually allows. */
+function brightnessMatches(dev: string, target: number, max: number): boolean {
+    try {
+        const actual = Number(readFileSync(`/sys/class/backlight/${dev}/brightness`, "utf8").trim());
+        return Math.abs(actual - target) <= Math.max(2, Math.round(max * 0.01));
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Screen brightness. systemd-logind exposes SetBrightness to the active session and
+ * handles the kernel permission, which makes this work on Wayland without root or a
+ * udev rule. Every path verifies the real backlight value before claiming success.
+ */
 export function setBrightness(percent: number): { ok: boolean; text: string } {
     const target = Math.max(1, Math.min(100, Math.round(percent)));
+    const devices = backlights();
+
+    if (Bun.which("busctl")) {
+        for (const device of devices) {
+            const raw = Math.max(1, Math.round((device.max * target) / 100));
+            const res = run("busctl", [
+                "call", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+                "org.freedesktop.login1.Session", "SetBrightness", "ssu",
+                "backlight", device.dev, String(raw),
+            ]);
+            if (res.ok && brightnessMatches(device.dev, raw, device.max)) {
+                audit({ tool: "set_brightness", ok: true, detail: `${target}% via logind (${device.dev})` });
+                return { ok: true, text: `Brightness set to ${target} percent.` };
+            }
+        }
+    }
+
     if (Bun.which("brightnessctl")) {
         const res = run("brightnessctl", ["set", `${target}%`]);
-        if (res.ok) {
+        if (res.ok && devices.some((d) => brightnessMatches(d.dev, Math.round((d.max * target) / 100), d.max))) {
             audit({ tool: "set_brightness", ok: true, detail: `${target}% via brightnessctl` });
             return { ok: true, text: `Brightness set to ${target} percent.` };
         }
     }
+
     // GNOME exposes a writable Screen.Brightness property when the hardware allows it.
     if (Bun.which("gdbus")) {
-        const res = run("gdbus", [
+        run("gdbus", [
             "call", "--session", "--dest", "org.gnome.SettingsDaemon.Power",
             "--object-path", "/org/gnome/SettingsDaemon/Power", "--method",
             "org.freedesktop.DBus.Properties.Set", "org.gnome.SettingsDaemon.Power.Screen",
             "Brightness", `<uint32 ${target}>`,
         ]);
-        if (res.ok) {
+        if (devices.some((d) => brightnessMatches(d.dev, Math.round((d.max * target) / 100), d.max))) {
             audit({ tool: "set_brightness", ok: true, detail: `${target}% via gnome power` });
             return { ok: true, text: `Brightness set to ${target} percent.` };
         }
     }
+
     // Last resort: the kernel backlight, writable only with a udev rule.
-    try {
-        const dirs = readdirSync("/sys/class/backlight");
-        for (const dev of dirs) {
-            const max = Number(readFileSync(`/sys/class/backlight/${dev}/max_brightness`, "utf8").trim());
-            if (!Number.isFinite(max) || max <= 0) continue;
-            writeFileSync(`/sys/class/backlight/${dev}/brightness`, String(Math.round((max * target) / 100)));
-            audit({ tool: "set_brightness", ok: true, detail: `${target}% via ${dev}` });
-            return { ok: true, text: `Brightness set to ${target} percent.` };
-        }
-    } catch { /* the backlight is not writable by this user */ }
-    audit({ tool: "set_brightness", ok: false, detail: `${target}%: no writable backlight` });
+    for (const device of devices) {
+        try {
+            const raw = Math.max(1, Math.round((device.max * target) / 100));
+            writeFileSync(`/sys/class/backlight/${device.dev}/brightness`, String(raw));
+            if (brightnessMatches(device.dev, raw, device.max)) {
+                audit({ tool: "set_brightness", ok: true, detail: `${target}% via ${device.dev}` });
+                return { ok: true, text: `Brightness set to ${target} percent.` };
+            }
+        } catch { /* try the next mechanism */ }
+    }
+
+    audit({ tool: "set_brightness", ok: false, detail: `${target}%: all brightness paths refused` });
     return {
         ok: false,
-        text: "I can't change the screen brightness on this laptop: the backlight isn't writable by my user.",
+        text: "I couldn't change the screen brightness: the system refused every brightness control I have.",
     };
 }
 
-/** Wi-Fi radio on or off, through NetworkManager. */
+function wifiRadioOn(): boolean | null {
+    const res = run("nmcli", ["radio", "wifi"]);
+    if (!res.ok) return null;
+    if (/\benabled\b/i.test(res.out)) return true;
+    if (/\bdisabled\b/i.test(res.out)) return false;
+    return null;
+}
+
+function bluetoothRadioOn(): boolean | null {
+    const res = run("bluetoothctl", ["show"]);
+    if (!res.ok) return null;
+    const match = res.out.match(/Powered:\s*(yes|no)/i);
+    return match ? /^yes$/i.test(match[1]) : null;
+}
+
+/** Wi-Fi radio on or off, through NetworkManager, verified against the radio. */
 export function setWifi(enabled: boolean): { ok: boolean; text: string } {
     if (!Bun.which("nmcli")) return { ok: false, text: "Wi-Fi control needs nmcli (NetworkManager)." };
     const res = run("nmcli", ["radio", "wifi", enabled ? "on" : "off"]);
-    audit({ tool: "set_wifi", ok: res.ok, detail: `wifi ${enabled ? "on" : "off"}: ${res.out.slice(0, 120)}` });
-    if (!res.ok) return { ok: false, text: `I couldn't turn Wi-Fi ${enabled ? "on" : "off"}: ${res.out.split("\n")[0] || "the system refused"}.` };
+    const actual = wifiRadioOn();
+    const ok = res.ok && actual === enabled;
+    audit({ tool: "set_wifi", ok, detail: `wifi ${enabled ? "on" : "off"}; state=${actual}; ${res.out.slice(0, 100)}` });
+    if (!ok) {
+        const state = actual === null ? "the radio state is unknown" : `the radio is ${actual ? "on" : "off"}`;
+        return { ok: false, text: `I couldn't turn Wi-Fi ${enabled ? "on" : "off"}: ${state}.` };
+    }
     return { ok: true, text: enabled ? "Wi-Fi is on." : "Wi-Fi is off." };
 }
 
-/** Bluetooth radio on or off. */
+/** Bluetooth radio on or off, checked against the adapter rather than the exit code. */
 export function setBluetooth(enabled: boolean): { ok: boolean; text: string } {
     if (Bun.which("bluetoothctl")) {
         const res = run("bluetoothctl", ["power", enabled ? "on" : "off"]);
-        if (res.ok) {
+        const actual = bluetoothRadioOn();
+        if (res.ok && actual === enabled) {
             audit({ tool: "set_bluetooth", ok: true, detail: `bluetooth ${enabled ? "on" : "off"}` });
             return { ok: true, text: enabled ? "Bluetooth is on." : "Bluetooth is off." };
         }
     }
     if (Bun.which("rfkill")) {
         const res = run("rfkill", [enabled ? "unblock" : "block", "bluetooth"]);
-        if (res.ok) {
+        const actual = bluetoothRadioOn();
+        if (res.ok && actual === enabled) {
             audit({ tool: "set_bluetooth", ok: true, detail: `bluetooth ${enabled ? "on" : "off"} via rfkill` });
             return { ok: true, text: enabled ? "Bluetooth is on." : "Bluetooth is off." };
         }
     }
-    audit({ tool: "set_bluetooth", ok: false, detail: `could not switch ${enabled ? "on" : "off"}` });
-    return { ok: false, text: `I couldn't turn Bluetooth ${enabled ? "on" : "off"} on this machine.` };
+    const actual = bluetoothRadioOn();
+    audit({ tool: "set_bluetooth", ok: false, detail: `could not switch ${enabled ? "on" : "off"}; state=${actual}` });
+    return {
+        ok: false,
+        text: actual === null
+            ? "I couldn't confirm the Bluetooth adapter state on this machine."
+            : `I couldn't turn Bluetooth ${enabled ? "on" : "off"}; it is still ${actual ? "on" : "off"}.`,
+    };
+}
+
+function gsettingsGet(schema: string, key: string): string | null {
+    const res = run("gsettings", ["get", schema, key]);
+    return res.ok ? res.out.trim() : null;
+}
+
+function gsettingsSet(schema: string, key: string, value: string): { ok: boolean; out: string } {
+    const res = run("gsettings", ["set", schema, key, value]);
+    return { ok: res.ok, out: res.out };
+}
+
+/** GNOME night light, optionally with its colour temperature in kelvin. */
+export function setNightLight(enabled?: boolean, temperature?: number): { ok: boolean; text: string } {
+    if (!Bun.which("gsettings")) return { ok: false, text: "Night light needs gsettings, which is not installed." };
+    if (enabled === undefined && temperature === undefined) {
+        return { ok: false, text: "Tell me whether to turn the night light on or off, or give me a temperature." };
+    }
+    let temp: number | undefined;
+    if (temperature !== undefined) {
+        if (!Number.isFinite(temperature)) return { ok: false, text: "That is not a valid night light temperature." };
+        temp = Math.max(1000, Math.min(10000, Math.round(temperature)));
+        const set = gsettingsSet("org.gnome.settings-daemon.plugins.color", "night-light-temperature", String(temp));
+        if (!set.ok) return { ok: false, text: `I couldn't set the night light temperature: ${set.out.split("\n")[0] || "the setting refused"}.` };
+    }
+    if (enabled !== undefined) {
+        const set = gsettingsSet("org.gnome.settings-daemon.plugins.color", "night-light-enabled", enabled ? "true" : "false");
+        const actual = gsettingsGet("org.gnome.settings-daemon.plugins.color", "night-light-enabled");
+        if (!set.ok || actual !== String(enabled)) {
+            return { ok: false, text: `I couldn't turn the night light ${enabled ? "on" : "off"}: ${set.out.split("\n")[0] || "the setting refused"}.` };
+        }
+    }
+    audit({ tool: "set_night_light", ok: true, detail: `enabled=${enabled ?? "unchanged"} temp=${temp ?? "unchanged"}` });
+    if (enabled === undefined) return { ok: true, text: `Night light temperature set to ${temp} kelvin.` };
+    return { ok: true, text: `Night light is ${enabled ? "on" : "off"}${enabled && temp ? ` at ${temp} kelvin` : ""}.` };
+}
+
+/** GNOME location services (the setting apps use for GPS/geolocation). */
+export function setLocation(enabled: boolean): { ok: boolean; text: string } {
+    if (!Bun.which("gsettings")) return { ok: false, text: "Location control needs gsettings, which is not installed." };
+    const set = gsettingsSet("org.gnome.system.location", "enabled", enabled ? "true" : "false");
+    const actual = gsettingsGet("org.gnome.system.location", "enabled");
+    if (!set.ok || actual !== String(enabled)) {
+        return { ok: false, text: `I couldn't turn location services ${enabled ? "on" : "off"}: ${set.out.split("\n")[0] || "the setting refused"}.` };
+    }
+    audit({ tool: "set_location", ok: true, detail: enabled ? "on" : "off" });
+    return { ok: true, text: `Location services are ${enabled ? "on" : "off"}.` };
+}
+
+/** GNOME dark/light appearance. */
+export function setDarkMode(enabled: boolean): { ok: boolean; text: string } {
+    if (!Bun.which("gsettings")) return { ok: false, text: "Dark mode needs gsettings, which is not installed." };
+    const value = enabled ? "'prefer-dark'" : "'default'";
+    const set = gsettingsSet("org.gnome.desktop.interface", "color-scheme", value);
+    const actual = gsettingsGet("org.gnome.desktop.interface", "color-scheme") ?? "";
+    if (!set.ok || (enabled ? !actual.includes("prefer-dark") : actual.includes("prefer-dark"))) {
+        return { ok: false, text: `I couldn't turn dark mode ${enabled ? "on" : "off"}: ${set.out.split("\n")[0] || "the setting refused"}.` };
+    }
+    audit({ tool: "set_dark_mode", ok: true, detail: enabled ? "dark" : "light" });
+    return { ok: true, text: `Dark mode is ${enabled ? "on" : "off"}.` };
+}
+
+/** Do Not Disturb: GNOME implements it by hiding notification banners. */
+export function setDoNotDisturb(enabled: boolean): { ok: boolean; text: string } {
+    if (!Bun.which("gsettings")) return { ok: false, text: "Do Not Disturb needs gsettings, which is not installed." };
+    const set = gsettingsSet("org.gnome.desktop.notifications", "show-banners", enabled ? "false" : "true");
+    const actual = gsettingsGet("org.gnome.desktop.notifications", "show-banners");
+    if (!set.ok || actual !== String(!enabled)) {
+        return { ok: false, text: `I couldn't turn Do Not Disturb ${enabled ? "on" : "off"}: ${set.out.split("\n")[0] || "the setting refused"}.` };
+    }
+    audit({ tool: "set_do_not_disturb", ok: true, detail: enabled ? "on" : "off" });
+    return { ok: true, text: `Do Not Disturb is ${enabled ? "on" : "off"}.` };
+}
+
+/** Power profile: balanced, power-saver or performance, through power-profiles-daemon. */
+export function setPowerProfile(rawProfile: string): { ok: boolean; text: string } {
+    if (!Bun.which("powerprofilesctl")) return { ok: false, text: "Power profiles need powerprofilesctl, which is not installed." };
+    const wanted = rawProfile.trim().toLowerCase().replace(/[\s_]+/g, "-");
+    const profile = wanted === "power-saver" || wanted === "saver" ? "power-saver"
+        : wanted === "performance" || wanted === "high" ? "performance"
+        : wanted === "balanced" || wanted === "normal" ? "balanced" : null;
+    if (!profile) return { ok: false, text: "Choose a power profile: balanced, power saver or performance." };
+    const res = run("powerprofilesctl", ["set", profile]);
+    const actual = run("powerprofilesctl", ["get"]).out.trim();
+    if (!res.ok || actual !== profile) {
+        return { ok: false, text: `I couldn't switch to ${profile}: ${res.out.split("\n")[0] || actual || "the system refused"}.` };
+    }
+    audit({ tool: "set_power_profile", ok: true, detail: profile });
+    const spoken = profile === "power-saver" ? "power saver" : profile;
+    return { ok: true, text: `Power profile set to ${spoken}.` };
+}
+
+/** Touchpad on/off (GNOME's send-events setting). */
+export function setTouchpad(enabled: boolean): { ok: boolean; text: string } {
+    if (!Bun.which("gsettings")) return { ok: false, text: "Touchpad control needs gsettings, which is not installed." };
+    const value = enabled ? "'enabled'" : "'disabled'";
+    const set = gsettingsSet("org.gnome.desktop.peripherals.touchpad", "send-events", value);
+    const actual = gsettingsGet("org.gnome.desktop.peripherals.touchpad", "send-events") ?? "";
+    if (!set.ok || (enabled ? !actual.includes("enabled") : !actual.includes("disabled"))) {
+        return { ok: false, text: `I couldn't turn the touchpad ${enabled ? "on" : "off"}: ${set.out.split("\n")[0] || "the setting refused"}.` };
+    }
+    audit({ tool: "set_touchpad", ok: true, detail: enabled ? "on" : "off" });
+    return { ok: true, text: `Touchpad is ${enabled ? "on" : "off"}.` };
+}
+
+export function setAutoBrightness(enabled: boolean): { ok: boolean; text: string } {
+    if (!Bun.which("gsettings")) return { ok: false, text: "Auto-brightness needs gsettings, which is not installed." };
+    const set = gsettingsSet("org.gnome.settings-daemon.plugins.power", "ambient-enabled", enabled ? "true" : "false");
+    const actual = gsettingsGet("org.gnome.settings-daemon.plugins.power", "ambient-enabled");
+    if (!set.ok || actual !== String(enabled)) {
+        return { ok: false, text: `I couldn't turn auto-brightness ${enabled ? "on" : "off"}: ${set.out.split("\n")[0] || "the setting refused"}.` };
+    }
+    audit({ tool: "set_auto_brightness", ok: true, detail: enabled ? "on" : "off" });
+    return { ok: true, text: `Auto-brightness is ${enabled ? "on" : "off"}.` };
+}
+
+export function setNaturalScroll(enabled: boolean): { ok: boolean; text: string } {
+    if (!Bun.which("gsettings")) return { ok: false, text: "Touchpad settings need gsettings, which is not installed." };
+    const set = gsettingsSet("org.gnome.desktop.peripherals.touchpad", "natural-scroll", enabled ? "true" : "false");
+    const actual = gsettingsGet("org.gnome.desktop.peripherals.touchpad", "natural-scroll");
+    if (!set.ok || actual !== String(enabled)) {
+        return { ok: false, text: `I couldn't turn natural scrolling ${enabled ? "on" : "off"}: ${set.out.split("\n")[0] || "the setting refused"}.` };
+    }
+    audit({ tool: "set_natural_scroll", ok: true, detail: enabled ? "on" : "off" });
+    return { ok: true, text: `Natural scrolling is ${enabled ? "on" : "off"}.` };
+}
+
+export function setTapToClick(enabled: boolean): { ok: boolean; text: string } {
+    if (!Bun.which("gsettings")) return { ok: false, text: "Touchpad settings need gsettings, which is not installed." };
+    const set = gsettingsSet("org.gnome.desktop.peripherals.touchpad", "tap-to-click", enabled ? "true" : "false");
+    const actual = gsettingsGet("org.gnome.desktop.peripherals.touchpad", "tap-to-click");
+    if (!set.ok || actual !== String(enabled)) {
+        return { ok: false, text: `I couldn't turn tap-to-click ${enabled ? "on" : "off"}: ${set.out.split("\n")[0] || "the setting refused"}.` };
+    }
+    audit({ tool: "set_tap_to_click", ok: true, detail: enabled ? "on" : "off" });
+    return { ok: true, text: `Tap to click is ${enabled ? "on" : "off"}.` };
+}
+
+/** Airplane mode is the two radios together on this laptop (no WWAN hardware). */
+export function setAirplaneMode(enabled: boolean): { ok: boolean; text: string } {
+    // Airplane mode ON means both radios OFF.
+    const wifi = setWifi(!enabled);
+    const bluetooth = setBluetooth(!enabled);
+    const ok = wifi.ok && bluetooth.ok;
+    audit({ tool: "set_airplane_mode", ok, detail: `airplane ${enabled ? "on" : "off"}` });
+    if (ok) return { ok: true, text: `Airplane mode is ${enabled ? "on" : "off"}. Wi-Fi and Bluetooth are ${enabled ? "off" : "on"}.` };
+    return { ok: false, text: [wifi.text, bluetooth.text].filter((t) => /couldn't|refused|needs/i.test(t)).join(" ") || "I couldn't change airplane mode." };
+}
+
+/** Set both radios in one command: \"turn on Wi-Fi and Bluetooth\". */
+export function setRadios(args: { wifi?: boolean; bluetooth?: boolean }): { ok: boolean; text: string } {
+    const results: Array<{ ok: boolean; text: string }> = [];
+    if (args.wifi !== undefined) results.push(setWifi(args.wifi));
+    if (args.bluetooth !== undefined) results.push(setBluetooth(args.bluetooth));
+    if (!results.length) return { ok: false, text: "Tell me whether to turn Wi-Fi or Bluetooth on or off." };
+    const ok = results.every((r) => r.ok);
+    audit({ tool: "set_radios", ok, detail: `${args.wifi !== undefined ? `wifi=${args.wifi} ` : ""}${args.bluetooth !== undefined ? `bluetooth=${args.bluetooth}` : ""}`.trim() });
+    return { ok, text: results.map((r) => r.text).join(" ") };
 }
 
 /** Battery, wifi, time, disk, memory, cpu, brightness, volume - all read locally. */

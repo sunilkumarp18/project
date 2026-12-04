@@ -162,7 +162,14 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
         const follow = await mic.next({ waitMs: cfg.wake.chainPromptWaitMs });
         const heard = follow ? transcribePcm(cfg, follow.pcm) : null;
         const text = heard?.text?.trim() ?? "";
-        if (!text || CHAIN_END.test(text) || parseCommand(text)?.kind === "exit") {
+        if (!text) {
+            // Silence is not a request; close the chain without inventing an answer.
+            inChain = false;
+            conversationUntil = 0;
+            mic.flush();
+            return null;
+        }
+        if (CHAIN_END.test(text) || parseCommand(text)?.kind === "exit") {
             await endChain(text, text);
             return null;
         }

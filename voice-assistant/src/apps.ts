@@ -272,6 +272,7 @@ export function searchApps(query: string, limit = 20, apps = loadApps()): AppEnt
 function launchDetached(command: string, args: string[]): boolean {
     try {
         const child = spawn(command, args, { detached: true, stdio: "ignore" });
+        if (!child.pid) return false;
         child.unref();
         return true;
     } catch {

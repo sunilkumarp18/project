@@ -1,8 +1,9 @@
 # nec — a local voice assistant for the laptop
 
 An always-listening assistant in the spirit of Siri, Bixby and Jarvis, running entirely on
-this machine: it hears you, answers out loud, opens apps, controls sound, sets timers,
-reports on the laptop, and finds, reads and writes the files you authorise.
+this machine: it hears you, answers out loud, opens apps and sites in a chosen browser,
+controls the laptop's radios and display settings, sets timers, reports on the hardware,
+and finds, reads and writes the files you authorise.
 
 Speech recognition, speech synthesis and the language model are all local — no audio and no
 file contents leave the computer.
@@ -26,13 +27,23 @@ Say a wake word, then your request in one breath:
 | "necro, which wifi am I connected to" / "what's the wifi name" | the network name; the full status adds signal, IP and gateway |
 | "necro, what time is it" | clock, date and timezone |
 | "necro, how much disk space is left" | free space on the home partition |
-| "necro, what's my brightness" | screen brightness percentage |
+| "necro, what's my brightness" / "necro, brightness" | screen brightness percentage; a bare "brightness" never changes it |
 | "necro, what apps are installed" | every installed application, read from the desktop entries |
 | "necro, open spotify" / "open chrome" / "open my downloads folder" | launches any installed app, or opens a file or folder |
-| "necro, close brave" | closes a running app |
-| "necro, turn off the wifi" / "turn off bluetooth" | switches the radio off or on |
-| "necro, brightness 50" | sets screen brightness when the backlight is writable; otherwise says it cannot |
-| "necro, open youtube.com" | opens the page in the browser |
+| "necro, close brave" / "close it" | closes a running app, including the one just opened |
+| "necro, turn off the wifi" / "turn off bluetooth" | switches the radio off or on; "ton of bluetooth" is accepted as turn-on |
+| "necro, what bluetooth am I connected to" | names the Bluetooth devices actually connected |
+| "necro, turn on wifi and bluetooth" | switches both radios in one go |
+| "necro, airplane mode on" | Wi-Fi and Bluetooth off together |
+| "necro, turn on night light" / "night light 3000" | night light on/off, or its colour temperature |
+| "necro, turn off location" | GNOME location services on/off |
+| "necro, turn on dark mode" / "do not disturb on" | appearance and notification banners |
+| "necro, power mode performance" | balanced, power saver, or performance |
+| "necro, turn off touchpad" / "enable tap to click" | touchpad controls |
+| "necro, auto brightness on" / "natural scrolling off" | display and touchpad behaviour |
+| "necro, brightness 50" / "increase the brightness" | sets the real screen backlight through systemd-logind, or raises/lowers it by 10 |
+| "necro, open youtube.com" | opens the page in the default browser |
+| "necro, open prime video on brave" / "open whatsapp on chrome" | opens a known site in that browser |
 | "necro, create a folder called invoices" | makes a folder (only inside an authorised write path) |
 | "necro, delete the invoices folder" / "rm -rf invoices" | deletes a file, or a folder and everything in it (same write allowlist) |
 | "necro, turn it down a bit" / "set the volume to 40" | changes the system volume |
@@ -196,23 +207,25 @@ it in on its own — nothing has to be marked "remember this".
   day it does a fuller look-around and records a summary line.
 * Every request is read for things worth keeping: a preference you state ("I'm working on
   Necro"), a folder you mention, and a short line of what it has been asked to do.
+* Every successful action is written down as a task it has learned, for example
+  `open prime video on brave → open_url(url=primevideo.com, browser=brave)`.
 
 The notebook is read back into the prompt every turn, so it can answer "what did you make
-today?", follow "put it in the folder I just made", and knows what "it" refers to.
-Nothing leaves the laptop.
+today?", repeat a task it has done before, follow "put it in the folder I just made", and
+knows what "it" refers to. Nothing leaves the laptop.
 
 ```bash
-nec memory                 # what it made, what it noticed, facts and recent activity
-nec memory report          # a Markdown report of what it learned, kept on disk
-nec memory report --days 30  # the same, for a longer window
+nec memory                 # what it made, noticed, learned to do, and its recent log
+nec memory log             # the raw learning trail, newest last
+nec memory log --tail 100  # more of it
 nec memory learn           # run a full look-around now
 nec memory note "the user keeps invoices in ~/workspace/reports"
 ```
 
 `nec memory note` is only for correcting it by hand; the everyday learning happens
-automatically. Each new place, fact and daily note is also appended to
-`~/.local/share/voice-assistant/learning.log`, and `nec memory report` writes a readable
-Markdown copy to `~/.local/share/voice-assistant/reports/learning-<date>.md`.
+automatically. Each new place, fact, daily note and learned task is appended to
+`~/.local/share/voice-assistant/learning.log`. There is no separate report file; ask
+Necro "what have you learned?" or run `nec memory` to see its notebook.
 
 ## Install
 
@@ -254,9 +267,9 @@ nec policy allow-read ~/Documents          # extra read root
 nec policy                                 # show the current rules
 ```
 
-* System actions (apps, volume, radios, timers, lock) are allowed by design and written to
-  `~/.local/share/voice-assistant/audit.jsonl` together with every file access. Writes keep
-  the previous version as `<file>.bak`.
+* System actions (apps, volume, brightness, radios, night light, location, timers, lock)
+  are allowed by design and written to `~/.local/share/voice-assistant/audit.jsonl` together
+  with every file access. Writes keep the previous version as `<file>.bak`.
 
 ## Configuration
 
@@ -299,7 +312,7 @@ src/brain/llm.ts       llama.cpp / OpenAI / Anthropic backends
 src/brain/server.ts    local model lifecycle
 src/apps.ts            installed applications, read from .desktop entries
 src/systeminfo.ts      battery, wifi, clock, disk, memory, cpu, brightness, volume
-src/actions.ts         apps, files, URLs, volume, timers, status, lock, notifications
+src/actions.ts         apps, files, URLs, volume, brightness, radios, GNOME settings, timers, lock
 src/tools.ts           file tools and the action registry
 src/policy.ts          read roots, write allowlist, deny list, audit log
 src/indexer.ts         home directory index

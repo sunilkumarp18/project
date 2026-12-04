@@ -26,10 +26,8 @@ export const TMP_DIR = join(DATA_DIR, "tmp");
 export const CONVERSATION_LOG = join(DATA_DIR, "conversation.log");
 /** Changes and commands run against the project (size-capped, tail -f friendly). */
 export const CHANGES_LOG = join(DATA_DIR, "changes.log");
-/** Every new folder, file and fact, in the order it was learned. */
+/** Every new folder, file, fact and task, in the order it was learned. */
 export const LEARNING_LOG = join(DATA_DIR, "learning.log");
-/** Generated learning reports, one Markdown file per day. */
-export const REPORTS_DIR = join(DATA_DIR, "reports");
 
 export const WHISPER_BIN = join(BIN_DIR, "whisper-cli");
 export const PIPER_BIN = join(VOICES_DIR, "..", "piper", "piper");

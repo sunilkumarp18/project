@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { HOME, collapseHome, expandHome } from "../paths.ts";
 import { humanBrightness, humanTime, humanVolume, humanWifiName } from "../systeminfo.ts";
+import { learningSummary, matchLearnedSkill } from "../memory.ts";
 import { findApp } from "../apps.ts";
 import type { ToolResult } from "../tools.ts";
 
@@ -23,6 +24,15 @@ let lastSettingAt = 0;
 function noteSetting(kind: "brightness" | "volume"): void {
     lastSetting = kind;
     lastSettingAt = Date.now();
+}
+
+/** "Turn it on" after Wi-Fi or Bluetooth means that radio. */
+let lastRadio: "wifi" | "bluetooth" | null = null;
+let lastRadioAt = 0;
+
+function noteRadio(kind: "wifi" | "bluetooth"): void {
+    lastRadio = kind;
+    lastRadioAt = Date.now();
 }
 
 /**
@@ -182,11 +192,36 @@ function resolveDirPath(p: string): string | null {
 
 const SITE_ALIASES: Record<string, string> = {
     "prime video": "primevideo.com",
+    "primevideo": "primevideo.com",
+    "prime video.com": "primevideo.com",
     "openprimevideo.com": "primevideo.com",
     "amazon prime": "primevideo.com",
-    "primevideo": "primevideo.com",
+    "amazon prime video": "primevideo.com",
     "youtube": "youtube.com",
+    "you tube": "youtube.com",
+    "whatsapp": "web.whatsapp.com",
+    "whatsapp web": "web.whatsapp.com",
     "netflix": "netflix.com",
+    "gmail": "mail.google.com",
+    "google mail": "mail.google.com",
+    "google maps": "maps.google.com",
+    "maps": "maps.google.com",
+    "google drive": "drive.google.com",
+    "drive": "drive.google.com",
+    "google calendar": "calendar.google.com",
+    "calendar": "calendar.google.com",
+    "instagram": "instagram.com",
+    "facebook": "facebook.com",
+    "twitter": "x.com",
+    "x": "x.com",
+    "reddit": "reddit.com",
+    "linkedin": "linkedin.com",
+    "github": "github.com",
+    "spotify": "open.spotify.com",
+    "chatgpt": "chatgpt.com",
+    "amazon": "amazon.in",
+    "flipkart": "flipkart.com",
+    "hotstar": "hotstar.com",
 };
 
 const WEB_TLDS = "com|org|net|io|dev|ai|co|in|me|app|edu|gov|uk|de|fr|xyz|sh|so|tv|info|site";
@@ -258,6 +293,7 @@ const TOPIC_WORDS: Array<[RegExp, string]> = [
     [/\b(?:cpu|processor|load|temperature)\b/i, "cpu"],
     [/\b(?:gpu|graphics card|video card|nvidia|graphics)\b/i, "gpu"],
     [/\b(?:brightness|screen bright)\b/i, "brightness"],
+    [/\bbluetooth\b/i, "bluetooth"],
     [/\b(?:volume|sound level|loud)\b/i, "volume"],
 ];
 
@@ -267,7 +303,7 @@ function infoTopic(t: string): string | null {
         return "all";
     }
     if (/^(?:what(?:'s| is) my |how(?:'s| is) my |what(?:'s| is)(?: the)? |how much |show |check |tell me |which )/i.test(t) &&
-        /\b(?:wifi|wi-fi|wireless|ssid|network|battery|time|date|clock|disk|storage|space|memory|ram|cpu|processor|gpu|graphics|nvidia|brightness|volume)\b/i.test(t)) {
+        /\b(?:wifi|wi-fi|wireless|ssid|network|battery|time|date|clock|disk|storage|space|memory|ram|cpu|processor|gpu|graphics|nvidia|brightness|volume|bluetooth)\b/i.test(t)) {
         for (const [re, topic] of TOPIC_WORDS) {
             if (re.test(t)) return topic;
         }
@@ -275,6 +311,7 @@ function infoTopic(t: string): string | null {
     if (/^(?:am i (?:online|connected)(?: to (?:the )?(?:wifi|network|internet))?)$/i.test(t)) return "wifi";
     if (/^(?:battery|battery level|battery status)$/i.test(t)) return "battery";
     if (/^(?:wifi|network status|network)$/i.test(t)) return "wifi";
+    if (/\bbluetooth\b/i.test(t) && /\b(?:what|which|connected|devices?|status|pair(?:ed)?)\b/i.test(t)) return "bluetooth";
     return null;
 }
 
@@ -295,10 +332,22 @@ export function parseCommand(input: string): Parsed | null {
         lastSetting = null;
         lastSettingAt = 0;
     }
+    const radioRelated = /\b(?:wifi|wi-fi|wireless|bluetooth|airplane)\b/i.test(t) ||
+        /^(?:turn|switch)\s+(?:it|that)\s+(?:on|off)$/i.test(t);
+    if (!radioRelated) {
+        lastRadio = null;
+        lastRadioAt = 0;
+    }
     let m: RegExpMatchArray | null = null;
 
     if (/^(exit|quit|stop|goodbye|bye|that's all|nothing else|shut down|go to sleep)\b/i.test(t)) {
         return { kind: "exit" };
+    }
+    if (/^(?:done|done it|done it done|that'?s done|finished|all done)$/i.test(t)) {
+        return { kind: "answer", answer: "Okay." };
+    }
+    if (/^(?:what\s+(?:have|did)\s+you\s+learn(?:ed)?|what\s+do\s+you\s+know|what(?:'s| is)\s+in\s+your\s+notebook|show\s+me\s+what\s+you\s+learned)\b/i.test(t)) {
+        return { kind: "answer", answer: learningSummary() };
     }
     if (/^(help|what can you do|how do you work)\b/i.test(t)) {
         return {
@@ -336,9 +385,28 @@ export function parseCommand(input: string): Parsed | null {
     if (/^(?:mute|silence|be quiet|sound off)$/i.test(t)) return { kind: "tool", tool: "set_mute", args: { muted: true } };
     if (/^(?:unmute|sound on)$/i.test(t)) return { kind: "tool", tool: "set_mute", args: { muted: false } };
 
-    // Brightness, Wi-Fi and Bluetooth are actions, not status questions.
-    m = t.match(/^(?:set\s+|change\s+|make\s+|dim\s+|lower\s+|reduce\s+|turn\s+)?(?:the\s+)?(?:screen\s+)?brightness\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?$/i)
-        ?? t.match(/^(?:dim|lower|reduce)\s+(?:the\s+)?screen\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?$/i);
+    // A bare "brightness" is a question; it must never set 50 by accident.
+    if (/^(?:(?:what(?:'s| is)(?: my| the)?|check|tell me|show me)\s+)?(?:the\s+|my\s+)?(?:screen\s+)?brightness(?:\s+(?:level|percentage))?$/i.test(t)) {
+        const reading = humanBrightness();
+        return { kind: "answer", answer: reading ?? "This screen doesn't report a brightness level." };
+    }
+    // "increase the brightness" by 10, or "dim the screen" by 10.
+    m = t.match(/^(?:increase|raise|turn\s+up|brighten|boost)\s+(?:the\s+)?(?:screen\s+)?brightness(?:\s+by\s+(\d{1,3})\s*(?:percent|%)?)?$/i)
+        ?? t.match(/^(?:brighten|boost)\s+(?:the\s+)?screen(?:\s+by\s+(\d{1,3})\s*(?:percent|%)?)?$/i);
+    if (m) {
+        noteSetting("brightness");
+        return { kind: "tool", tool: "set_brightness", args: { delta: m[1] ? Number(m[1]) : 10 } };
+    }
+    m = t.match(/^(?:decrease|lower|reduce|turn\s+down|dim)\s+(?:the\s+)?(?:screen\s+)?brightness(?:\s+by\s+(\d{1,3})\s*(?:percent|%)?)?$/i)
+        ?? t.match(/^(?:dim|darken)\s+(?:the\s+)?screen(?:\s+by\s+(\d{1,3})\s*(?:percent|%)?)?$/i);
+    if (m) {
+        noteSetting("brightness");
+        return { kind: "tool", tool: "set_brightness", args: { delta: -(m[1] ? Number(m[1]) : 10) } };
+    }
+
+    // Numeric brightness wins over a delta phrase: "increase the brightness to 100".
+    m = t.match(/^(?:set\s+|change\s+|make\s+|dim\s+|lower\s+|reduce\s+|turn\s+|increase\s+|raise\s+|brighten\s+|boost\s+)?(?:the\s+)?(?:screen\s+)?brightness\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?$/i)
+        ?? t.match(/^(?:dim|lower|reduce|increase|raise)\s+(?:the\s+)?screen\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?$/i);
     if (m) {
         noteSetting("brightness");
         return { kind: "tool", tool: "set_brightness", args: { percent: Number(m[1]) } };
@@ -359,12 +427,100 @@ export function parseCommand(input: string): Parsed | null {
             if (reading) return { kind: "answer", answer: reading };
         }
     }
-    m = t.match(/^(?:turn|switch|shut)\s+(on|off)\s+(?:the\s+)?(?:wifi|wi-fi|wireless)(?:\s+(?:connection|network|radio))?$/i)
-        ?? t.match(/^(enable|disable)\s+(?:the\s+)?(?:wifi|wi-fi|wireless)(?:\s+(?:connection|network|radio))?$/i);
-    if (m) return { kind: "tool", tool: "set_wifi", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
-    m = t.match(/^(?:turn|switch|shut)\s+(on|off)\s+(?:the\s+)?bluetooth$/i)
-        ?? t.match(/^(enable|disable)\s+(?:the\s+)?bluetooth$/i);
-    if (m) return { kind: "tool", tool: "set_bluetooth", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
+    // Night light, location, airplane mode and the other GNOME toggles.
+    m = t.match(/^(?:turn|switch)\s+(on|off)\s+(?:the\s+)?night\s*light$/i)
+        ?? t.match(/^(enable|disable)\s+(?:the\s+)?night\s*light$/i)
+        ?? t.match(/^night\s*light\s+(on|off)$/i);
+    if (m) return { kind: "tool", tool: "set_night_light", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
+    m = t.match(/^(?:set\s+)?(?:the\s+)?night\s*light(?:\s+temperature)?\s+(?:to\s+)?(\d{3,5})\s*(?:k|kelvin)?$/i);
+    if (m) return { kind: "tool", tool: "set_night_light", args: { enabled: true, temperature: Number(m[1]) } };
+
+    m = t.match(/^(?:turn|switch)\s+(on|off)\s+(?:the\s+)?(?:location|location\s+services|gps)$/i)
+        ?? t.match(/^(enable|disable)\s+(?:the\s+)?(?:location|location\s+services|gps)$/i)
+        ?? t.match(/^(?:location|location\s+services|gps)\s+(on|off)$/i);
+    if (m) return { kind: "tool", tool: "set_location", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
+
+    m = t.match(/^(?:turn|switch)\s+(on|off)\s+(?:the\s+)?airplane\s+mode$/i)
+        ?? t.match(/^(enable|disable)\s+(?:the\s+)?airplane\s+mode$/i)
+        ?? t.match(/^airplane\s+mode\s+(on|off)$/i);
+    if (m) return { kind: "tool", tool: "set_airplane", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
+
+    m = t.match(/^(?:turn|switch)\s+(on|off)\s+(?:the\s+)?dark\s+mode$/i)
+        ?? t.match(/^(enable|disable)\s+(?:the\s+)?dark\s+mode$/i)
+        ?? t.match(/^dark\s+mode\s+(on|off)$/i);
+    if (m) return { kind: "tool", tool: "set_dark_mode", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
+
+    m = t.match(/^(?:turn|switch)\s+(on|off)\s+(?:the\s+)?(?:do\s+not\s+disturb|dnd)$/i)
+        ?? t.match(/^(enable|disable)\s+(?:the\s+)?(?:do\s+not\s+disturb|dnd)$/i)
+        ?? t.match(/^(?:do\s+not\s+disturb|dnd)\s+(on|off)$/i);
+    if (m) return { kind: "tool", tool: "set_do_not_disturb", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
+
+    m = t.match(/^(?:set|change|switch|put)\s+(?:the\s+)?(?:power\s+)?(?:mode|profile)\s+(?:to\s+)?(.+)$/i)
+        ?? t.match(/^(?:use|switch\s+to)\s+(?:the\s+)?(balanced|power\s+saver|saver|performance)(?:\s+(?:mode|profile))?$/i);
+    if (m && /^(?:balanced|power\s*saver|saver|performance|normal|high)$/i.test(m[1].trim())) {
+        return { kind: "tool", tool: "set_power_profile", args: { profile: m[1].trim() } };
+    }
+
+    m = t.match(/^(?:turn|switch)\s+(on|off)\s+(?:the\s+)?touchpad$/i)
+        ?? t.match(/^(enable|disable)\s+(?:the\s+)?touchpad$/i)
+        ?? t.match(/^touchpad\s+(on|off)$/i);
+    if (m) return { kind: "tool", tool: "set_touchpad", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
+
+    m = t.match(/^(?:turn|switch)\s+(on|off)\s+(?:the\s+)?tap\s*to\s*click$/i)
+        ?? t.match(/^(enable|disable)\s+(?:the\s+)?tap\s*to\s*click$/i)
+        ?? t.match(/^tap\s*to\s*click\s+(on|off)$/i);
+    if (m) return { kind: "tool", tool: "set_tap_to_click", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
+
+    m = t.match(/^(?:turn|switch)\s+(on|off)\s+(?:the\s+)?(?:automatic|auto)\s+brightness$/i)
+        ?? t.match(/^(enable|disable)\s+(?:the\s+)?(?:automatic|auto)\s+brightness$/i)
+        ?? t.match(/^(?:automatic|auto)\s+brightness\s+(on|off)$/i);
+    if (m) return { kind: "tool", tool: "set_auto_brightness", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
+
+    m = t.match(/^(?:turn|switch)\s+(on|off)\s+(?:the\s+)?natural\s+scroll(?:ing)?$/i)
+        ?? t.match(/^(enable|disable)\s+(?:the\s+)?natural\s+scroll(?:ing)?$/i)
+        ?? t.match(/^natural\s+scroll(?:ing)?\s+(on|off)$/i);
+    if (m) return { kind: "tool", tool: "set_natural_scroll", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
+
+    // Both radios in one sentence: "turn on Wi-Fi and Bluetooth".
+    m = t.match(/^(?:turn|switch|shut)\s+(on|off)\s+(?:the\s+|my\s+)?(.+)$/i);
+    if (m) {
+        const devices = m[2].toLowerCase();
+        const wantsWifi = /\b(?:wifi|wi-fi|wireless)\b/.test(devices);
+        const wantsBluetooth = /\bbluetooth\b/.test(devices);
+        if (wantsWifi && wantsBluetooth) {
+            lastRadio = null;
+            lastRadioAt = 0;
+            return { kind: "tool", tool: "set_radios", args: { wifi: /^(?:on)$/i.test(m[1]), bluetooth: /^(?:on)$/i.test(m[1]) } };
+        }
+    }
+
+    m = t.match(/^(?:turn|switch|shut)\s+(on|off)\s+(?:the\s+|my\s+)?(?:wifi|wi-fi|wireless)(?:\s+(?:connection|network|radio))?$/i)
+        ?? t.match(/^(enable|disable)\s+(?:the\s+|my\s+)?(?:wifi|wi-fi|wireless)(?:\s+(?:connection|network|radio))?$/i);
+    if (m) {
+        noteRadio("wifi");
+        return { kind: "tool", tool: "set_wifi", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
+    }
+    m = t.match(/^(?:turn|switch|shut)\s+(on|off)\s+(?:the\s+|my\s+)?bluetooth$/i)
+        ?? t.match(/^(enable|disable)\s+(?:the\s+|my\s+)?bluetooth$/i);
+    if (m) {
+        noteRadio("bluetooth");
+        return { kind: "tool", tool: "set_bluetooth", args: { enabled: /^(?:on|enable)$/i.test(m[1]) } };
+    }
+    // Common wake-word/ASR corruption: "ton of bluetooth" meant "turn on bluetooth".
+    if (/^ton\s+of\s+(?:the\s+|my\s+)?bluetooth$/i.test(t)) {
+        noteRadio("bluetooth");
+        return { kind: "tool", tool: "set_bluetooth", args: { enabled: true } };
+    }
+    // "Turn it on" after Wi-Fi/Bluetooth: no guessing at the model.
+    m = t.match(/^(?:turn|switch)\s+(?:it|that)\s+(on|off)$/i);
+    if (m) {
+        if (lastRadio && Date.now() - lastRadioAt < 120_000) {
+            const enabled = /^(?:on)$/i.test(m[1]);
+            noteRadio(lastRadio);
+            return { kind: "tool", tool: lastRadio === "wifi" ? "set_wifi" : "set_bluetooth", args: { enabled } };
+        }
+        return { kind: "answer", answer: "Which one should I turn on or off, Wi-Fi or Bluetooth?" };
+    }
 
     // Just the network name, not the whole connection report.
     if (/\b(?:wifi|wi-fi|wireless)\b/i.test(t) && /\b(?:name|ssid)\b/i.test(t)) {
@@ -427,6 +583,14 @@ export function parseCommand(input: string): Parsed | null {
         const spelled = target.match(/\b(?:spelled|spelt)\s+(?:as\s+)?([a-z](?:[\s,.-]*[a-z]){2,})/i);
         if (spelled) target = spelled[1].replace(/[^a-z]/gi, "");
         else target = target.replace(/\s+(?:web\s+)?browser$/i, "").trim();
+        const onBrowser = target.match(/^(.+?)\s+(?:on|in|with)\s+(brave|chrome|google\s+chrome|firefox|chromium|edge|opera|vivaldi)$/i);
+        if (onBrowser) {
+            const siteName = unquote(onBrowser[1]).replace(/\s+(?:website|web site|site)$/i, "").trim();
+            const site = SITE_ALIASES[siteName.toLowerCase()] ?? (isWebAddress(siteName) ? siteName : null);
+            if (site) {
+                return { kind: "tool", tool: "open_url", args: { url: site, browser: onBrowser[2] } };
+            }
+        }
         if (isWebAddress(target)) return { kind: "tool", tool: "open_url", args: { url: target } };
         const site = SITE_ALIASES[target.toLowerCase()];
         if (site) return { kind: "tool", tool: "open_url", args: { url: site } };
@@ -659,6 +823,11 @@ export function parseCommand(input: string): Parsed | null {
         const target = pathOrSpoken(t.match(/^what('s| is) in\s+(.+)$/i)![2]);
         if (target) return { kind: "tool", tool: "list_directory", args: { path: target } };
     }
+
+    // A repeated request Necro has done before can be replayed from its notebook,
+    // even when the language model is offline.
+    const learned = matchLearnedSkill(text);
+    if (learned) return { kind: "tool", tool: learned.tool, args: learned.args };
 
     return null;
 }

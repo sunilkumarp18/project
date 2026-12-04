@@ -347,8 +347,35 @@ export function humanMachine(): string {
     return `This is ${m.hostname}, running ${m.distro} with kernel ${m.kernel}, on ${m.desktop}, signed in as ${m.user}.`;
 }
 
+export interface BluetoothInfo {
+    powered: boolean | null;
+    devices: string[];
+}
+
+/** Which Bluetooth devices are actually connected, not which Wi-Fi network is up. */
+export function bluetoothInfo(): BluetoothInfo {
+    const show = sh("bluetoothctl", ["show"], 2000);
+    const powered = /Powered:\s*yes/i.test(show) ? true : /Powered:\s*no/i.test(show) ? false : null;
+    const listed = sh("bluetoothctl", ["devices", "Connected"], 2000);
+    const devices = listed.split("\n").flatMap((line) => {
+        const match = line.match(/^Device\s+\S+\s+(.+)$/);
+        return match ? [match[1].trim()] : [];
+    });
+    return { powered, devices };
+}
+
+export function humanBluetooth(): string {
+    const info = bluetoothInfo();
+    if (info.powered === false) return "Bluetooth is off.";
+    if (info.powered === null) return "I can't read the Bluetooth adapter on this machine.";
+    if (!info.devices.length) return "No Bluetooth devices are connected.";
+    return info.devices.length === 1
+        ? `${info.devices[0]} is connected over Bluetooth.`
+        : `Connected over Bluetooth: ${info.devices.join(", ")}.`;
+}
+
 export type InfoTopic =
-    | "all" | "battery" | "wifi" | "network" | "time" | "disk" | "memory" | "cpu" | "gpu"
+    | "all" | "battery" | "wifi" | "network" | "bluetooth" | "time" | "disk" | "memory" | "cpu" | "gpu"
     | "brightness" | "volume" | "machine";
 
 /** A spoken answer per topic; "all" is the rundown, in the order people ask. */
@@ -362,6 +389,8 @@ export function systemReport(topic: InfoTopic = "all"): { ok: boolean; text: str
         case "wifi":
         case "network":
             return { ok: true, text: humanWifi(), topic };
+        case "bluetooth":
+            return { ok: true, text: humanBluetooth(), topic };
         case "time":
             return { ok: true, text: humanTime(), topic };
         case "disk":
