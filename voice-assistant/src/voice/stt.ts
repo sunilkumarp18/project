@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { pcmToWav } from "./audio.ts";
 import { TMP_DIR } from "../paths.ts";
 import type { Config } from "../config.ts";
+import { voicePrompt } from "../memory.ts";
 
 /**
  * Whisper model to use: a downloaded ggml-small.en is markedly more accurate
@@ -46,7 +47,8 @@ export function transcribePcm(cfg: Config, pcm: Buffer): Transcription {
 
 export function transcribeWav(cfg: Config, wavPath: string): Transcription {
     const started = Date.now();
-    const res = spawnSync(cfg.stt.binary, [
+    const prompt = voicePrompt();
+    const args = [
         "-m", whisperModel(cfg),
         "-f", wavPath,
         "-l", cfg.stt.language || "en",
@@ -57,7 +59,11 @@ export function transcribeWav(cfg: Config, wavPath: string): Transcription {
         "-bo", "1",
         "-nt",   // no timestamps
         "-np",   // no progress/prints
-    ], { encoding: "utf8", timeout: 120000, maxBuffer: 8 * 1024 * 1024 });
+    ];
+    // Product names, folders and the wake word are the words whisper most often
+    // invents; an initial prompt is local text and makes the same audio cheaper to read.
+    if (prompt) args.push("--prompt", prompt);
+    const res = spawnSync(cfg.stt.binary, args, { encoding: "utf8", timeout: 120000, maxBuffer: 8 * 1024 * 1024 });
 
     if (res.error) throw new Error(`whisper-cli failed: ${res.error.message}`);
     if (res.status !== 0 && !res.stdout) {

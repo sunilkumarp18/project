@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { HOME, collapseHome, expandHome } from "../paths.ts";
 import { humanBrightness, humanTime, humanVolume, humanWifiName } from "../systeminfo.ts";
 import { learningSummary, matchLearnedSkill } from "../memory.ts";
+import { learningStatusLine } from "../learning.ts";
 import { findApp } from "../apps.ts";
 import type { ToolResult } from "../tools.ts";
 
@@ -347,7 +348,7 @@ export function parseCommand(input: string): Parsed | null {
         return { kind: "answer", answer: "Okay." };
     }
     if (/^(?:what\s+(?:have|did)\s+you\s+learn(?:ed)?|what\s+do\s+you\s+know|what(?:'s| is)\s+in\s+your\s+notebook|show\s+me\s+what\s+you\s+learned)\b/i.test(t)) {
-        return { kind: "answer", answer: learningSummary() };
+        return { kind: "answer", answer: `${learningSummary()} ${learningStatusLine()}` };
     }
     if (/^(help|what can you do|how do you work)\b/i.test(t)) {
         return {

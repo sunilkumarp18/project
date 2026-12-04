@@ -19,7 +19,11 @@ import { MicStream, recordUtterance, detectPlayer, micAvailable } from "./voice/
 import { transcribePcm, sttReady, whisperModel } from "./voice/stt.ts";
 import { speak, ttsReady, ttsProbe, ttsVoice, installedVoices } from "./voice/tts.ts";
 import { runVoiceLoop, extractWake } from "./voice/listener.ts";
-import { learnDaily, learnIfDue, learningLogTail, memoryReport, rememberFact } from "./memory.ts";
+import { learnDaily, learnIfDue, learningLogTail, memoryReport, rememberFact, forgetFact, forgetSkill, forgetPlace, forgetJournal, forgetActivity } from "./memory.ts";
+import {
+    allWakeWords, autoHabitDue, consolidateIfDue, curiosityQuestion, forgetLearning, habitSuggestion, learningReport,
+} from "./learning.ts";
+import { runTool } from "./tools.ts";
 import {
     daemonStatus, startDaemon, stopDaemon, enableService, disableService, serviceInstalled, DAEMON_LOG,
 } from "./daemon.ts";
@@ -36,7 +40,9 @@ function usage(): void {
   nec chat               text conversation loop
   nec say "text"         speak out loud
   nec voice [name] [--quiet]   list the voices, or switch and hear a sample (alba, jenny, cori)
-  nec memory [show|learn|note|log]     what Necro learned; log shows its own trail
+  nec memory [show|learn|note|log|forget|consolidate]  what Necro learned; log shows its own trail
+  nec habits [--force]   habits noticed in the audit log (suggestions only)
+  nec curious            ask about one installed app Necro has not seen mentioned
   nec daemon start|stop|status|enable|disable   background service
   nec test-mic           record a few seconds and show what was heard (microphone check)
   nec logs               paths of the conversation and change logs
@@ -83,7 +89,7 @@ function load(): Config {
 
 function banner(cfg: Config): void {
     console.log(`\n  ${cfg.name} — local voice assistant`);
-    console.log(`  wake words: ${cfg.wake.words.join(", ")}`);
+    console.log(`  wake words: ${allWakeWords(cfg.wake.words).join(", ")}`);
     console.log(`  reads ${cfg.policy.readRoots.join(", ")}   writes ${cfg.policy.writeAllow.length ? cfg.policy.writeAllow.join(", ") : "none authorised"}`);
     console.log(`  Ctrl+C to stop, or say "stop"\n`);
 }
@@ -101,6 +107,16 @@ async function voiceMode(cfg: Config, opts: { verbose: boolean; daemon: boolean 
     const brain = await ensureLocalBrain(cfg, opts.verbose);
     if (opts.verbose && brain === "missing") {
         console.log("  no local model installed — using the offline command parser (run `nec setup`)\n");
+    }
+    if (opts.verbose) {
+        const consolidated = await consolidateIfDue(cfg);
+        if (consolidated.ran) console.log(`  memory consolidated: ${consolidated.facts.length} fact(s)`);
+    }
+    // A habit only becomes automatic after three explicit yeses; open_url habits never auto.
+    const due = autoHabitDue();
+    if (due) {
+        const result = runTool(cfg, due.tool, due.args);
+        if (opts.verbose) console.log(`  habit: ${result.text}`);
     }
     await runVoiceLoop(cfg, { verbose: opts.verbose });
 }
@@ -120,7 +136,7 @@ async function testMic(cfg: Config): Promise<void> {
         return;
     }
     const heard = transcribePcm(cfg, utterance.pcm);
-    const wake = extractWake(heard.text, cfg.wake.words);
+    const wake = extractWake(heard.text, allWakeWords(cfg.wake.words));
     console.log(`  captured ${Math.round(utterance.durationMs)} ms`);
     console.log(`  heard:   ${JSON.stringify(heard.text)}`);
     console.log(`  wake:    ${wake.hit ? "yes" : "no"}   command: ${JSON.stringify(wake.command)}`);
@@ -288,7 +304,7 @@ function restartServiceIfRunning(cfg: Config): string | null {
     return started.ok ? "background service restarted; any open conversation ended" : started.detail;
 }
 
-function memoryCommand(cfg: Config, args: string[]): void {
+async function memoryCommand(cfg: Config, args: string[]): Promise<void> {
     const sub = (args[0] ?? "show").toLowerCase();
     if (sub === "learn") {
         const res = learnDaily(cfg);
@@ -312,7 +328,24 @@ function memoryCommand(cfg: Config, args: string[]): void {
         console.log(lines.length ? lines.join("\n") : "No learning log yet. Necro writes to it as it learns.");
         return;
     }
+    if (sub === "forget") {
+        const text = args.slice(1).join(" ").trim();
+        if (!text) {
+            console.error('usage: nec memory forget "work mode"');
+            process.exit(1);
+        }
+        const removed = forgetLearning(text) + forgetFact(text) + forgetSkill(text) + forgetPlace(text) + forgetJournal(text) + forgetActivity(text);
+        console.log(`forgotten: ${removed} item${removed === 1 ? "" : "s"} matching "${text}"`);
+        return;
+    }
+    if (sub === "consolidate") {
+        const result = await consolidateIfDue(cfg, true);
+        console.log(result.ran ? `consolidated: ${result.facts.join("; ") || "no new facts"}` : `not consolidated: ${result.reason}`);
+        return;
+    }
     console.log(memoryReport());
+    console.log("");
+    console.log(learningReport());
 }
 
 async function doctor(cfg: Config): Promise<void> {
@@ -427,8 +460,20 @@ async function main(): Promise<void> {
             await voiceCommand(cfg, args);
             return;
         case "memory":
-            memoryCommand(cfg, args);
+            await memoryCommand(cfg, args);
             return;
+        case "habits": {
+            const force = args.includes("--force");
+            const suggestion = habitSuggestion(new Date(), force);
+            console.log(learningReport());
+            if (suggestion) console.log(`\n${suggestion.question}`);
+            return;
+        }
+        case "curious": {
+            const question = curiosityQuestion(true);
+            console.log(question ?? "I haven't found anything new worth asking about.");
+            return;
+        }
         case "index": {
             const built = buildIndex(cfg);
             console.log(`Saved ${INDEX_FILE} (${built.count} directories, roots: ${built.roots.join(", ")})`);

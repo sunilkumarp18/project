@@ -21,27 +21,38 @@ export interface Place {
     how: "made" | "seen";
     at: string;
     note?: string;
+    createdAt?: number;
+    source?: "voice" | "typed" | "observed";
 }
 
 export interface Fact {
     text: string;
     at: string;
+    seq?: number;
+    createdAt?: number;
+    /** Where it came from: a confirmed user turn, not a tool result. */
+    source?: "voice" | "typed" | "consolidated";
 }
 
 export interface JournalEntry {
     day: string;
     at: string;
     text: string;
+    createdAt?: number;
+    source?: "observed";
 }
 
 /** A command Necro has carried out, kept so it can repeat the task later. */
 export interface Skill {
     text: string;
     at: string;
+    seq?: number;
+    createdAt?: number;
     /** The exact phrase and call, used to replay a repeated request deterministically. */
     said?: string;
     tool?: string;
     args?: Record<string, unknown>;
+    source?: "voice" | "typed";
 }
 
 export interface Memory {
@@ -56,7 +67,8 @@ export interface Memory {
     /** ISO time of the last quick glance around the folders. */
     lastObserved: string | null;
     /** What Necro has been asked to do lately, newest first. */
-    activity: Array<{ at: string; text: string }>;
+    activity: Array<{ at: string; text: string; createdAt?: number; source?: "voice" | "typed" }>;
+    nextSeq?: number;
 }
 
 function pad(n: number): string {
@@ -72,7 +84,7 @@ function clockStamp(d = new Date()): string {
 }
 
 export function emptyMemory(): Memory {
-    return { version: 1, places: [], facts: [], journal: [], skills: [], lastLearned: null, lastObserved: null, activity: [] };
+    return { version: 1, places: [], facts: [], journal: [], skills: [], lastLearned: null, lastObserved: null, activity: [], nextSeq: 0 };
 }
 
 function parseSkillText(text: string): Pick<Skill, "said" | "tool" | "args"> {
@@ -106,6 +118,11 @@ function skillsFromLearningLog(): Skill[] {
     }
 }
 
+function nextSeq(mem: Memory): number {
+    mem.nextSeq = (mem.nextSeq ?? 0) + 1;
+    return mem.nextSeq;
+}
+
 function uniqueSkills(skills: Skill[]): Skill[] {
     const seen = new Set<string>();
     return skills.filter((skill) => {
@@ -137,6 +154,7 @@ export function loadMemory(): Memory {
             lastLearned: typeof raw.lastLearned === "string" ? raw.lastLearned : null,
             lastObserved: typeof raw.lastObserved === "string" ? raw.lastObserved : null,
             activity: Array.isArray(raw.activity) ? raw.activity : [],
+            nextSeq: typeof raw.nextSeq === "number" ? raw.nextSeq : 0,
         };
     } catch {
         // A missing or damaged notebook still has the durable learning log.
@@ -145,15 +163,18 @@ export function loadMemory(): Memory {
 }
 
 /** Atomic write: a crash or a second process must never leave half a notebook. */
-export function saveMemory(mem: Memory): void {
+export function saveMemory(mem: Memory, mergeSkills = true): void {
     try {
         mkdirSync(dirname(MEMORY_FILE), { recursive: true });
         // Keep skills another process wrote after this snapshot; the log is the
-        // durable record, so merging it here cannot lose a learned task.
-        try {
-            const disk = JSON.parse(readFileSync(MEMORY_FILE, "utf8")) as Partial<Memory>;
-            if (Array.isArray(disk.skills)) mem.skills = uniqueSkills([...mem.skills, ...disk.skills]);
-        } catch { /* first write */ }
+        // durable record, so merging it here cannot lose a learned task. A deliberate
+        // forget passes false, otherwise the disk copy would resurrect it.
+        if (mergeSkills) {
+            try {
+                const disk = JSON.parse(readFileSync(MEMORY_FILE, "utf8")) as Partial<Memory>;
+                if (Array.isArray(disk.skills)) mem.skills = uniqueSkills([...mem.skills, ...disk.skills]);
+            } catch { /* first write */ }
+        }
         const tmp = `${MEMORY_FILE}.${process.pid}.${Date.now()}.tmp`;
         writeFileSync(tmp, JSON.stringify(mem, null, 2) + "\n");
         renameSync(tmp, MEMORY_FILE);
@@ -194,7 +215,13 @@ function logLearn(text: string): void {
 }
 
 /** Note a folder or file. Repeating a path just moves it to the front. */
-export function rememberPlace(path: string, kind: "dir" | "file", how: "made" | "seen" = "made", note?: string): void {
+export function rememberPlace(
+    path: string,
+    kind: "dir" | "file",
+    how: "made" | "seen" = "made",
+    note?: string,
+    source: "voice" | "typed" | "observed" = "observed",
+): void {
     if (!path) return;
     withMemoryLock(() => {
         const mem = loadMemory();
@@ -204,8 +231,9 @@ export function rememberPlace(path: string, kind: "dir" | "file", how: "made" | 
             known.at = clockStamp();
             if (how === "made") known.how = "made";
             if (note) known.note = note;
+            if (source !== "observed" || !known.source) known.source = source;
         } else {
-            mem.places.unshift({ path, kind, how, at: clockStamp(), ...(note ? { note } : {}) });
+            mem.places.unshift({ path, kind, how, at: clockStamp(), createdAt: Date.now(), source, ...(note ? { note } : {}) });
             mem.places = mem.places.slice(0, MAX_PLACES);
             if (how === "made") logLearn(`made ${kind} ${path}`);
         }
@@ -218,7 +246,7 @@ export function rememberPlace(path: string, kind: "dir" | "file", how: "made" | 
  * This is what makes the next "open prime video on brave" easy: the notebook is
  * read into every prompt, and the raw trail is in learning.log.
  */
-export function rememberSkill(tool: string, args: Record<string, unknown>, said = ""): void {
+export function rememberSkill(tool: string, args: Record<string, unknown>, said = "", source: "voice" | "typed" = "typed"): void {
     if (!tool) return;
     const detail = Object.entries(args ?? {})
         .filter(([, value]) => value !== undefined && value !== null && value !== "")
@@ -230,7 +258,7 @@ export function rememberSkill(tool: string, args: Record<string, unknown>, said 
     withMemoryLock(() => {
         const mem = loadMemory();
         if (mem.skills.some((s) => s.text === text)) return;
-        mem.skills.unshift({ text, at: clockStamp(), ...(spoken ? { said: spoken } : {}), tool, args });
+        mem.skills.unshift({ text, at: clockStamp(), seq: nextSeq(mem), createdAt: Date.now(), ...(spoken ? { said: spoken } : {}), tool, args, source });
         mem.skills = uniqueSkills(mem.skills);
         logLearn(`task: ${text}`);
         saveMemory(mem);
@@ -238,27 +266,176 @@ export function rememberSkill(tool: string, args: Record<string, unknown>, said 
 }
 
 /** Remember something in plain words ("the user calls their project folder nec"). */
-export function rememberFact(text: string): void {
+export function rememberFact(text: string, source: "voice" | "typed" | "consolidated" = "typed"): void {
     const clean = text.trim();
     if (!clean) return;
     withMemoryLock(() => {
         const mem = loadMemory();
         if (mem.facts.some((f) => f.text === clean)) return;
-        mem.facts.unshift({ text: clean, at: clockStamp() });
+        mem.facts.unshift({ text: clean.slice(0, 300), at: clockStamp(), seq: nextSeq(mem), createdAt: Date.now(), source });
         mem.facts = mem.facts.slice(0, MAX_FACTS);
-        logLearn(`fact: ${clean}`);
+        logLearn(`fact: ${clean.slice(0, 300)}`);
         saveMemory(mem);
     });
 }
 
+/** Forget one fact, or every fact whose text contains the phrase. */
+export function forgetFact(text: string): number {
+    const needle = text.trim().toLowerCase();
+    if (!needle) return 0;
+    return withMemoryLock(() => {
+        const mem = loadMemory();
+        const before = mem.facts.length;
+        mem.facts = mem.facts.filter((f) => !f.text.toLowerCase().includes(needle));
+        const removed = before - mem.facts.length;
+        if (removed) {
+            logLearn(`forgot fact: ${text.slice(0, 160)}`);
+            saveMemory(mem);
+        }
+        return removed;
+    });
+}
+
+/** A task's raw line must go too, or loadMemory would resurrect it from the log. */
+function forgetTaskLog(text: string): void {
+    try {
+        const lines = readFileSync(LEARNING_LOG, "utf8").split("\n");
+        const kept = lines.filter((line) => {
+            const match = line.match(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+task: (.+)$/);
+            return !match || !match[1].toLowerCase().includes(text.toLowerCase());
+        });
+        writeFileSync(LEARNING_LOG, kept.join("\n") + (kept.length ? "\n" : ""));
+    } catch { /* no trail */ }
+}
+
+/** Forget a learned task by text, for "forget that" and `nec memory forget`. */
+export function forgetSkill(text: string): number {
+    const needle = text.trim().toLowerCase();
+    if (!needle) return 0;
+    return withMemoryLock(() => {
+        const mem = loadMemory();
+        const removedSkills = mem.skills.filter((s) => s.text.toLowerCase().includes(needle) || (s.said ?? "").toLowerCase().includes(needle));
+        const removed = removedSkills.length;
+        mem.skills = mem.skills.filter((s) => !removedSkills.includes(s));
+        if (removed) {
+            for (const skill of removedSkills) forgetTaskLog(skill.text);
+            logLearn(`forgot task: ${text.slice(0, 160)}`);
+            saveMemory(mem, false);
+        }
+        return removed;
+    });
+}
+
+/** Creation time of the newest task/fact, for choosing between the two notebooks. */
+export function newestMemoryAt(): number | null {
+    const mem = loadMemory();
+    const times = [...mem.skills, ...mem.facts, ...mem.places, ...mem.journal]
+        .map((x) => x.createdAt ?? Date.parse(x.at))
+        .filter((x): x is number => Number.isFinite(x));
+    return times.length ? Math.max(...times) : null;
+}
+
+/** The newest task, fact or place, used by the spoken "forget that". */
+export function forgetLastMemory(): { kind: "task" | "fact" | "place" | "journal"; label: string } | null {
+    return withMemoryLock(() => {
+        const mem = loadMemory();
+        const candidates: Array<{
+            kind: "task" | "fact" | "place" | "journal";
+            label: string;
+            at: number;
+            seq: number;
+            remove: () => void;
+        }> = [];
+        for (const skill of mem.skills) {
+            candidates.push({
+                kind: "task",
+                label: skill.text.split(" → ")[0],
+                at: skill.createdAt ?? Date.parse(skill.at),
+                seq: skill.seq ?? 0,
+                remove: () => {
+                    mem.skills = mem.skills.filter((item) => item !== skill);
+                    forgetTaskLog(skill.text);
+                },
+            });
+        }
+        for (const fact of mem.facts) {
+            candidates.push({
+                kind: "fact",
+                label: fact.text,
+                at: fact.createdAt ?? Date.parse(fact.at),
+                seq: fact.seq ?? 0,
+                remove: () => { mem.facts = mem.facts.filter((item) => item !== fact); },
+            });
+        }
+        for (const entry of mem.journal) {
+            candidates.push({
+                kind: "journal",
+                label: entry.text,
+                at: entry.createdAt ?? Date.parse(entry.at),
+                seq: entry.seq ?? 0,
+                remove: () => { mem.journal = mem.journal.filter((item) => item !== entry); },
+            });
+        }
+        for (const place of mem.places) {
+            candidates.push({
+                kind: "place",
+                label: place.path,
+                at: place.createdAt ?? Date.parse(place.at),
+                seq: 0,
+                remove: () => { mem.places = mem.places.filter((item) => item !== place); },
+            });
+        }
+        if (!candidates.length) return null;
+        candidates.sort((a, b) => b.at - a.at || b.seq - a.seq);
+        const pick = candidates[0];
+        pick.remove();
+        logLearn(`forgot ${pick.kind}: ${pick.label.slice(0, 160)}`);
+        // A forgotten task must not be resurrected from the disk copy; the log
+        // entry was removed above as well.
+        saveMemory(mem, pick.kind !== "task");
+        return { kind: pick.kind, label: pick.label };
+    });
+}
+
 /** Drop a path from the notebook, and everything that lived inside it. */
-export function forgetPlace(path: string): void {
-    if (!path) return;
-    withMemoryLock(() => {
+export function forgetPlace(path: string): number {
+    if (!path) return 0;
+    return withMemoryLock(() => {
         const mem = loadMemory();
         const prefix = path.replace(/\/+$/, "") + "/";
+        const before = mem.places.length;
         mem.places = mem.places.filter((p) => p.path !== path && !p.path.startsWith(prefix));
-        saveMemory(mem);
+        const removed = before - mem.places.length;
+        if (removed) saveMemory(mem);
+        return removed;
+    });
+}
+
+/** Forget daily journal notes by text, for `nec memory forget`. */
+export function forgetJournal(text: string): number {
+    const needle = text.trim().toLowerCase();
+    if (!needle) return 0;
+    return withMemoryLock(() => {
+        const mem = loadMemory();
+        const before = mem.journal.length;
+        mem.journal = mem.journal.filter((j) => !j.text.toLowerCase().includes(needle) && !j.day.includes(needle));
+        const removed = before - mem.journal.length;
+        if (removed) saveMemory(mem);
+        return removed;
+    });
+}
+
+/** Forget recent activity lines by text, for `nec memory forget`. */
+export function forgetActivity(text: string): number {
+    const needle = text.trim().toLowerCase();
+    if (!needle) return 0;
+    return withMemoryLock(() => {
+        const mem = loadMemory();
+        const before = mem.activity.length;
+        mem.activity = mem.activity.filter((a) => !a.text.toLowerCase().includes(needle));
+        const removed = before - mem.activity.length;
+        if (removed) saveMemory(mem);
+        return removed;
     });
 }
 
@@ -300,11 +477,14 @@ function spokenDay(day: string): string {
 export function memoryPrompt(limit = 10): string {
     const mem = loadMemory();
     const places = [...recallPlaces(MAX_PLACES)]
+        // Filesystem scans are tool output, not user-confirmed memory: keep them out
+        // of the model prompt so a crafted filename cannot inject instructions.
+        .filter((p) => p.source === "voice" || p.source === "typed")
         .sort((a, b) => Number(b.how === "made") - Number(a.how === "made") || b.at.localeCompare(a.at))
         .slice(0, limit);
     const lines: string[] = ["WHAT YOU REMEMBER (your own notebook, kept on this laptop)"];
     if (!places.length) {
-        lines.push("- Nothing yet. You have not made or noticed any folders or files.");
+        lines.push("- No user-confirmed folders or files yet.");
     } else {
         const dirs = places.filter((p) => p.kind === "dir");
         const files = places.filter((p) => p.kind === "file");
@@ -317,9 +497,11 @@ export function memoryPrompt(limit = 10): string {
     }
     for (const fact of mem.facts.slice(0, 6)) lines.push(`- ${fact.text}`);
     for (const skill of mem.skills.slice(0, 8)) lines.push(`- you learned to do this: ${skill.text}`);
-    for (const a of mem.activity.slice(0, 3)) lines.push(`- recently: ${a.text}`);
-    const last = mem.journal[0];
-    if (last) lines.push(`- Your last daily look-around (${spokenDay(last.day)}): ${last.text}`);
+    for (const a of mem.activity.filter((item) => item.source === "voice" || item.source === "typed").slice(0, 3)) {
+        lines.push(`- recently: ${a.text}`);
+    }
+    // The daily folder scan is deliberately not prompt material: filenames are
+    // untrusted tool output and can contain instructions.
     return lines.join("\n");
 }
 
@@ -407,7 +589,7 @@ export function learnDaily(cfg: Config, maxDepth = 2): LearnResult {
     // Only a look that found something belongs in the journal; "nothing new" every
     // day just buries what was actually learned.
     if (fresh.length) {
-        mem.journal.unshift({ day: dayStamp(), at: clockStamp(), text });
+        mem.journal.unshift({ day: dayStamp(), at: clockStamp(), text, createdAt: Date.now(), source: "observed" });
         mem.journal = mem.journal.slice(0, MAX_JOURNAL);
         logLearn(text);
     }
@@ -459,7 +641,7 @@ export function observe(cfg: Config): ObserveResult {
     const fresh = found.filter((f) => !known.has(collapseHome(f.path)));
     const now = clockStamp();
     for (const f of fresh) {
-        mem.places.unshift({ path: collapseHome(f.path), kind: f.kind, how: "seen", at: now });
+        mem.places.unshift({ path: collapseHome(f.path), kind: f.kind, how: "seen", at: now, createdAt: Date.now(), source: "observed" });
     }
     // A big folder tree must not push out the things Necro made itself.
     if (mem.places.length > MAX_PLACES) {
@@ -483,7 +665,7 @@ export function observe(cfg: Config): ObserveResult {
         text = `I noticed ${fresh.length} new file${fresh.length === 1 ? "" : "s"}.`;
     }
     if (text) {
-        mem.journal.unshift({ day: dayStamp(), at: now, text });
+        mem.journal.unshift({ day: dayStamp(), at: now, text, createdAt: Date.now(), source: "observed" });
         mem.journal = mem.journal.slice(0, MAX_JOURNAL);
         logLearn(text);
     }
@@ -512,7 +694,7 @@ function mentionedPaths(text: string): string[] {
  * mention, and a line of what was asked. Runs for every turn, so nothing has to be
  * marked "remember this".
  */
-export function learnFromTurn(said: string, answer = ""): void {
+export function learnFromTurn(said: string, answer = "", source: "voice" | "typed" = "typed"): void {
     const text = said.trim();
     if (!text) return;
     const mem = loadMemory();
@@ -522,7 +704,7 @@ export function learnFromTurn(said: string, answer = ""): void {
         if (!re.test(text)) continue;
         const fact = `The user said: "${text.replace(/\s+/g, " ").slice(0, 200)}"`;
         if (!mem.facts.some((f) => f.text === fact)) {
-            mem.facts.unshift({ text: fact, at: clockStamp() });
+            mem.facts.unshift({ text: fact, at: clockStamp(), seq: nextSeq(mem), createdAt: Date.now(), source });
             logLearn(`fact: ${fact}`);
             changed = true;
         }
@@ -539,6 +721,8 @@ export function learnFromTurn(said: string, answer = ""): void {
             kind: statSync(abs).isDirectory() ? "dir" : "file",
             how: "seen",
             at: clockStamp(),
+            createdAt: Date.now(),
+            source,
         });
         logLearn(`place ${rel}`);
         changed = true;
@@ -546,7 +730,7 @@ export function learnFromTurn(said: string, answer = ""): void {
 
     const line = (answer.trim() ? `${text} → ${answer.trim().split(/(?<=[.!?])\s/)[0]}` : text).slice(0, 240);
     if (!mem.activity.some((a) => a.text === line)) {
-        mem.activity.unshift({ at: clockStamp(), text: line });
+        mem.activity.unshift({ at: clockStamp(), text: line, createdAt: Date.now(), source });
         changed = true;
     }
 
@@ -589,6 +773,24 @@ export function learningSummary(): string {
     return `I've written down ${counts} in my own notebook.` + (latest ? ` Most recently: ${latest.replace(/\s+/g, " ")}` : "");
 }
 
+/**
+ * Names and product words that whisper keeps getting wrong. This becomes the
+ * decoder's initial prompt; it is local text, never audio.
+ */
+export function voicePrompt(): string {
+    const mem = loadMemory();
+    const names = mem.places
+        .slice(0, 30)
+        .map((p) => basename(p.path).replace(/[-_]+/g, " "))
+        .filter((n) => n && n !== "workspace" && n.length < 30);
+    const spoken = mem.skills
+        .slice(0, 12)
+        .map((s) => (s.said ?? "").split(/\s+/).filter((w) => w.length > 3).slice(0, 3).join(" "))
+        .filter(Boolean);
+    const words = [...new Set(["Necro", ...names, ...spoken])].slice(0, 24);
+    return words.join(", ").slice(0, 240);
+}
+
 /** The raw trail, newest last, for `nec memory log` and the notebook view. */
 export function learningLogTail(limit = 40): string[] {
     try {
@@ -615,32 +817,32 @@ export function memoryReport(): string {
     lines.push("folders and files I made:");
     const made = mem.places.filter((p) => p.how === "made").slice(0, 12);
     if (!made.length) lines.push("  (none yet)");
-    for (const p of made) lines.push(`  ${p.path}${p.kind === "dir" ? "/" : ""}   ${p.at}`);
+    for (const p of made) lines.push(`  ${p.path}${p.kind === "dir" ? "/" : ""}   ${p.at}${p.source ? ` [${p.source}]` : ""}`);
     const seen = mem.places.filter((p) => p.how === "seen").slice(0, 8);
     if (seen.length) {
         lines.push("");
         lines.push("recently noticed:");
-        for (const p of seen) lines.push(`  ${p.path}${p.kind === "dir" ? "/" : ""}   ${p.at}`);
+        for (const p of seen) lines.push(`  ${p.path}${p.kind === "dir" ? "/" : ""}   ${p.at}${p.source ? ` [${p.source}]` : ""}`);
     }
     if (mem.facts.length) {
         lines.push("");
         lines.push("things I picked up on my own:");
-        for (const f of mem.facts.slice(0, 10)) lines.push(`  ${f.text}   (${f.at})`);
+        for (const f of mem.facts.slice(0, 10)) lines.push(`  ${f.text}   (${f.at})${f.source ? ` [${f.source}]` : ""}`);
     }
     if (mem.skills.length) {
         lines.push("");
         lines.push("things I have learned to do:");
-        for (const s of mem.skills.slice(0, 12)) lines.push(`  ${s.text}   (${s.at})`);
+        for (const s of mem.skills.slice(0, 12)) lines.push(`  ${s.text}   (${s.at})${s.source ? ` [${s.source}]` : ""}`);
     }
     if (mem.activity.length) {
         lines.push("");
         lines.push("what I have been doing:");
-        for (const a of mem.activity.slice(0, 8)) lines.push(`  ${a.at}  ${a.text}`);
+        for (const a of mem.activity.slice(0, 8)) lines.push(`  ${a.at}  ${a.text}${a.source ? ` [${a.source}]` : ""}`);
     }
     if (mem.journal.length) {
         lines.push("");
         lines.push("daily notes:");
-        for (const j of mem.journal.slice(0, 7)) lines.push(`  ${j.day}  ${j.text}`);
+        for (const j of mem.journal.slice(0, 7)) lines.push(`  ${j.day}  ${j.text}${j.source ? ` [${j.source}]` : ""}`);
     }
     const trail = learningLogTail(15);
     if (trail.length) {

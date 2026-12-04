@@ -5,6 +5,8 @@ import { runTurn, describeCalls } from "../brain/agent.ts";
 import { parseCommand } from "../brain/rules.ts";
 import { logConversation } from "../log.ts";
 import { learnIfDue } from "../memory.ts";
+import { runTool } from "../tools.ts";
+import { allWakeWords, autoHabitDue, learnWakeMishearing } from "../learning.ts";
 import type { Config } from "../config.ts";
 
 export interface WakeMatch {
@@ -133,7 +135,7 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
     let conversationUntil = 0;
     /** A command produced by the "anything else?" prompt, handled on the next pass. */
     let pending: string | null = null;
-    const words = cfg.wake.enabled ? cfg.wake.words : [""];
+    let words = cfg.wake.enabled ? allWakeWords(cfg.wake.words) : [""];
 
     const onSigint = () => {
         stopping = true;
@@ -184,6 +186,14 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
             const learned = learnIfDue(cfg);
             if (learned && opts.verbose) console.log(`  (memory) ${learned.text}`);
 
+            // A habit accepted three times runs itself when its hour comes around,
+            // even if the daemon has been up since yesterday. Policy still applies.
+            const dueHabit = autoHabitDue();
+            if (dueHabit) {
+                const result = runTool(cfg, dueHabit.tool, dueHabit.args);
+                if (opts.verbose) console.log(`  (habit) ${result.text}`);
+            }
+
             opts.onStatus?.(inChain ? "listening (follow-up)" : "listening");
             const followUpOpen = chaining ? inChain : Date.now() < conversationUntil;
 
@@ -221,6 +231,10 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
                 const wake = extractWake(heard.text, words);
                 wakeHit = wake.hit;
                 if (!wakeHit && !followUpOpen) {
+                    // A name that was almost heard becomes another accepted spelling. Only
+                    // source audio reaches this path; tool output never does.
+                    const learned = learnWakeMishearing(heard.text, words);
+                    if (learned) words = allWakeWords(cfg.wake.words);
                     // Ordinary room conversation is not a command, but it is logged so the
                     // wake word can be tuned from real evidence.
                     logConversation({ heard: heard.text, accepted: false }, cfg.logs?.conversationMaxBytes);

@@ -310,7 +310,7 @@ export function toolWriteFile(cfg: Config, args: { path: string; content: string
         path: relToHome(target),
     });
     // Written down in Necro's notebook, so it can talk about it tomorrow.
-    rememberPlace(relToHome(target), "file", existed ? "seen" : "made");
+    rememberPlace(relToHome(target), "file", existed ? "seen" : "made", undefined, "typed");
     const folder = speakableFolder(dirname(target));
     const name = basename(target);
     const what = content.trim()
@@ -408,7 +408,7 @@ export function toolCreateDirectory(cfg: Config, args: { path: string }): ToolRe
     if (!args.path?.trim()) return { ok: false, text: "Refused: no folder name given" };
     if (existsSync(target)) {
         if (!statSync(target).isDirectory()) return { ok: false, text: `${basename(target)} is a file, not a folder.` };
-        rememberPlace(relToHome(target), "dir", "seen");
+        rememberPlace(relToHome(target), "dir", "seen", undefined, "typed");
         return { ok: true, path: relToHome(target), text: `You already have ${basename(target)} in ${speakableFolder(dirname(target))}.` };
     }
     // The folder does not exist yet, so check a file that would live inside it:
@@ -424,7 +424,7 @@ export function toolCreateDirectory(cfg: Config, args: { path: string }): ToolRe
         return { ok: false, text: `Could not create ${relToHome(target)}: ${(err as Error).message}` };
     }
     audit({ tool: "create_directory", ok: true, detail: "created", path: relToHome(target) });
-    rememberPlace(relToHome(target), "dir", "made");
+    rememberPlace(relToHome(target), "dir", "made", undefined, "typed");
     return {
         ok: true,
         path: relToHome(target),
@@ -458,7 +458,7 @@ export function toolCreateFiles(cfg: Config, args: { dir: string; names?: string
         try {
             writeFileSync(target, content, "utf8");
             made.push(name);
-            rememberPlace(relToHome(target), "file", "made");
+            rememberPlace(relToHome(target), "file", "made", undefined, "typed");
         } catch { /* report the ones that worked */ }
     }
     audit({ tool: "create_files", ok: made.length > 0, detail: `${made.length} of ${list.length} files`, path: relToHome(dir) });

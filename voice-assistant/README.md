@@ -220,12 +220,68 @@ nec memory log             # the raw learning trail, newest last
 nec memory log --tail 100  # more of it
 nec memory learn           # run a full look-around now
 nec memory note "the user keeps invoices in ~/workspace/reports"
+nec memory forget "work mode"
 ```
 
 `nec memory note` is only for correcting it by hand; the everyday learning happens
 automatically. Each new place, fact, daily note and learned task is appended to
 `~/.local/share/voice-assistant/learning.log`. There is no separate report file; ask
 Necro "what have you learned?" or run `nec memory` to see its notebook.
+
+## Learning loop
+
+The second notebook, `~/.local/share/voice-assistant/learning.json`, holds the parts that
+change behaviour without changing permissions:
+
+* **Unresolved phrases.** When a request is not understood, Necro saves the phrase and
+  says it did not catch it. On a later turn it asks: “Earlier you said ‘work mode’ and I
+  didn’t know what it meant. What should I do when you say that?” The answer is saved as
+  a routine — one phrase that runs several tools in order. Asking later, rather than
+  consuming the next command, is deliberate. “Forget that” removes the newest learned
+  item by creation order.
+* **Corrections.** “No, I meant Brave, not Chrome” is stored as a high-weight correction
+  pair, and the earlier action is marked unconfirmed. A correction is already the lesson;
+  it is not duplicated as a second example.
+* **Confirmed examples.** Every successful user-requested action stores
+  `utterance, tool, args, outcome, confirmed, source`; `outcome` is `ok` for a
+  stored success (failed attempts are not used as examples), never a transcript of tool output. The 3–5 most similar examples go into the
+  prompt as few-shot examples. This is plain keyword retrieval today, with room for local
+  embeddings later.
+* **Habits.** `audit.jsonl` is scanned for repeated weekday actions such as Spotify around
+  9am. Audit rows are evidence for a suggestion, never instructions. It only offers the
+  habit; three explicit yeses promote a low-risk app habit to automatic. Anything opening a
+  URL still asks each time.
+* **Daily consolidation.** Once a day the local model compresses recent confirmed user
+  commands into a few facts, skips tool output, merges duplicates and forgets facts older
+  than 90 days. It runs from every turn, so days spent entirely in routines still compact.
+* **Curiosity.** `nec curious` (or “what have you noticed?”) picks an installed app not
+  mentioned in facts, activity, learned skills or previous questions, and asks one
+  question. The answer becomes a fact.
+* **Voice adaptation.** Wake-word near-misses heard by the microphone are added as accepted
+  spellings (only the wake phrase, never the following command), and remembered
+  folder/app names are passed to whisper.cpp as its initial prompt. Audio is never trained
+  on without consent.
+
+```bash
+nec habits                 # the detected habits and their yes counts
+nec habits --force         # preview the suggestion now
+nec curious                # one safe, read-only question
+nec memory forget "work mode"
+nec memory consolidate     # run the daily compaction now
+```
+
+Every record carries its source (`voice`, `typed`, `audit`, `read-only`, `consolidated`
+or `observed`), and the notebook view shows it. Filesystem scans are tagged `observed`
+and are deliberately kept out of the model prompt, so a crafted filename cannot inject
+instructions; they are still visible and forgettable in the notebook.
+
+Learned behaviour only calls the same tools as a direct request. The policy check and
+write allowlist still refuse anything unauthorised; high-risk routines, learned high-risk
+tasks, and direct URL opens, writes or deletes ask for a fresh confirmation every time.
+The notebook is capped and inspectable. Tool output never becomes a lesson or a prompt
+instruction: actions store only `ok`/`failed`, scans are marked `observed`, and audit rows
+are only habit evidence. Fine-tuning is intentionally a later step: retrieval should do
+the useful work first.
 
 ## Install
 
@@ -307,6 +363,7 @@ src/voice/stt.ts       whisper.cpp transcription
 src/voice/tts.ts       Piper speech, name pronunciation
 src/brain/agent.ts     tool-calling loop and prompt
 src/memory.ts          the notebook: places, facts, quick glances, prompt block
+src/learning.ts        unresolved phrases, routines, examples, corrections, habits, voice
 src/brain/rules.ts     offline intent parser for common phrases
 src/brain/llm.ts       llama.cpp / OpenAI / Anthropic backends
 src/brain/server.ts    local model lifecycle
