@@ -32,9 +32,7 @@ limit, so four zones is what this drives.
 ## Quick start
 
 ```bash
-git clone git@github.com:sunilkumarp18/project.git
-cd project/ambient-keys
-
+# from this project's directory
 ./ambient-keys doctor                     # what this machine can do
 ./ambient-keys selftest                   # colour pipeline checks, no hardware
 ./ambient-keys run --source demo          # try it with no movie playing

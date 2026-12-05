@@ -289,13 +289,13 @@ Requires Bun, gcc/make, `arecord` (alsa-utils) and PipeWire (`wpctl`) for volume
 Python 3 with pip for the current Piper engine (the 2023 binary remains as a fallback).
 
 ```bash
-cd ~/necro/voice-assistant/voice-assistant
+cd ~/necro/voice-assistant
 ./scripts/setup.sh          # downloads whisper.cpp model, Piper voice and the local LLM
 ./bin/nec index             # build the directory index
 ./bin/nec doctor            # check speech, model, microphone, daemon and policy
 ```
 
-Optional: `ln -sf ~/necro/voice-assistant/voice-assistant/bin/nec ~/.local/bin/nec`.
+Optional: `ln -sf ~/necro/voice-assistant/bin/nec ~/.local/bin/nec`.
 
 ## Permission model
 
