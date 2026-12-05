@@ -32,7 +32,8 @@ limit, so four zones is what this drives.
 ## Quick start
 
 ```bash
-cd ~/necro/ambient-keys
+git clone git@github.com:sunilkumarp18/project.git
+cd project/ambient-keys
 
 ./ambient-keys doctor                     # what this machine can do
 ./ambient-keys selftest                   # colour pipeline checks, no hardware
