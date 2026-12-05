@@ -1,0 +1,83 @@
+# ambient-keys — configuration
+#
+# Copy to ~/.config/ambient-keys/config.toml, or run:
+#   ./ambient-keys config --write
+# Every value below is the built-in default.
+
+[capture]
+# auto | portal | x11 | video | demo
+#   portal : Wayland (GNOME/KDE) through the XDG screen cast portal
+#   x11    : X11 root window (also works under XWayland, X11 clients only)
+#   video  : sample a video file, useful for testing
+#   demo   : synthetic scene, no screen access at all
+#   auto   : portal on Wayland, x11 when DISPLAY is set, otherwise demo
+source = "auto"
+fps = 15.0
+# The screen is downscaled to this before analysis. Wider is more precise and
+# costs more CPU; the four zones only need a few thousand pixels.
+width = 240
+height = 135
+display = ""
+video = ""
+cursor = false
+
+[color]
+# Starting brightness level, 0..100. The backlight key and the control page
+# change the live level; it is kept in ~/.local/state/ambient-keys/control.json.
+brightness = 85
+# How hard dull colours are pushed towards full saturation (0..1). This is what
+# makes "the scene is green" read as "the keyboard is green" on LEDs.
+vivid = 0.62
+vivid_gamma = 0.78
+# Extra saturation multiplier.
+saturation = 1.18
+# Gamma applied to each zone's peak (0..1]. A dark desktop would otherwise
+# map to near-black colours that read as "the effect is off"; values below 1
+# lift dark scenes monotonically, so brighter screen areas still give brighter
+# keys. 1 (or 0) disables this lift; vividness still applies. 0.45 is a strong,
+# still ordered lift.
+lift = 0.45
+# Per channel trim, e.g. [1.0, 1.0, 0.9] to calm a cold panel.
+white_balance = [1.0, 1.0, 1.0]
+# Easing per frame: brighten quickly, darken slowly.
+attack = 0.62
+release = 0.16
+# Skip hardware writes smaller than this per channel (0..255).
+min_delta = 2
+# Hard cap on writes per second, and a periodic refresh.
+max_updates_per_sec = 12.0
+keepalive = 3.0
+# Rows darker than this are treated as letterbox bars.
+black_threshold = 7
+letterbox = true
+edge_crop = 0.0
+
+[output]
+# auto | acer | openrgb | log
+sink = "auto"
+# Override the linuwu-sense attribute, normally autodetected.
+sysfs_path = ""
+# Put the keyboard back the way it was when ambient-keys exits.
+restore = true
+# OpenRGB SDK server, for keyboards the Acer driver cannot reach.
+openrgb_host = "127.0.0.1"
+openrgb_port = 6742
+# -1 targets every controller in OpenRGB.
+openrgb_device = -1
+# Zones on that device: 1 blends all four into one colour.
+openrgb_zones = 1
+
+[control]
+# Follow the laptop's own keyboard-backlight key. On this machine the built-in
+# keyboard sends the key as raw scancode 0xf0; a one-time hwdb entry maps it to
+# KEY_KBDILLUMTOGGLE (see README "One-time key setup"). One code, so it cycles.
+hotkeys = true
+# Brightness ladder in percent, dimmest first.
+levels = [60, 80, 100]
+# Preferred device; the built-in AT keyboard is watched as well.
+device = "Acer WMI hotkeys"
+
+[web]
+# The control page (Brighter / Dimmer) is served on loopback by default.
+enabled = true
+port = 8778
