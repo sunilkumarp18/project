@@ -10,8 +10,8 @@ import { ensureIndex, searchIndex, type DirIndex } from "./indexer.ts";
 import {
     closeApp, openApp, openPath, openUrl, setBrightness, setBluetooth, setMute, setVolume, setWifi,
     setNightLight, setLocation, setDarkMode, setDoNotDisturb, setPowerProfile, setTouchpad,
-    setTapToClick, setAirplaneMode, setRadios, setAutoBrightness, setNaturalScroll,
-    systemStatus, startTimer, listTimers, lockScreen, notify,
+    setTapToClick, setAirplaneMode, setRadios,     setAutoBrightness, setNaturalScroll,
+    systemStatus, startTimer, listTimers, lockScreen, notify, shutDownLaptop, restartLaptop,
 } from "./actions.ts";
 import { loadApps, searchApps } from "./apps.ts";
 import { forgetPlace, rememberPlace } from "./memory.ts";
@@ -53,7 +53,9 @@ export type ToolName =
     | "set_timer"
     | "list_timers"
     | "lock_screen"
-    | "notify";
+    | "notify"
+    | "shutdown_laptop"
+    | "restart_laptop";
 
 export interface ToolResult {
     ok: boolean;
@@ -637,6 +639,10 @@ export function runTool(cfg: Config, name: string, args: Record<string, unknown>
             return lockScreen();
         case "notify":
             return notify({ title: a.title as string | undefined, text: a.text as string | undefined });
+        case "shutdown_laptop":
+            return shutDownLaptop();
+        case "restart_laptop":
+            return restartLaptop();
         default:
             return { ok: false, text: `Unknown tool "${name}".` };
     }
@@ -678,5 +684,7 @@ export const TOOL_SPEC = `Tools (JSON args):
 - list_timers {} — which timers are running.
 - lock_screen {} — lock the session.
 - notify {"title"?: string, "text"?: string} — desktop notification.
+- shutdown_laptop {} — power the laptop off. Use this for "shut down", never for saying goodbye.
+- restart_laptop {} — restart or reboot the laptop.
 
 Paths use ~ for the home folder and relative paths resolve against ~.`;

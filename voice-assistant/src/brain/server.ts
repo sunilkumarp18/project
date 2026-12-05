@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import {
     appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DATA_DIR, LLAMA_DIR, MODELS_DIR, RUNTIME_DIR } from "../paths.ts";
 import type { Config } from "../config.ts";
 
@@ -117,7 +117,13 @@ async function spawnServer(
         "-t", String(Math.max(4, cfg.stt.threads)),
         "-ngl", gpuLayers,
         "--alias", MODEL_ALIAS,
-    ], { detached: true, stdio: ["ignore", logFd, logFd] });
+    ], {
+        detached: true,
+        stdio: ["ignore", logFd, logFd],
+        // The bundled llama.cpp links its own libggml/libllama; keep them findable even
+        // when the build's runpath points at a build tree that no longer exists.
+        env: { ...process.env, LD_LIBRARY_PATH: [dirname(binary), process.env.LD_LIBRARY_PATH].filter(Boolean).join(":") },
+    });
     child.unref();
     closeSync(logFd);
 

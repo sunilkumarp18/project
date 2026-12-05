@@ -71,6 +71,8 @@ const PRONOUN = /^(?:it|that|that one|there|in there|that folder|the folder|that
 
 const FILLERS = [
     /^(hey|ok|okay|hi|hello)\s+(necro|neckro|nekro|inacro|necroh|assistant|computer)\b[,]?\s*/i,
+    // The wake word on its own: "necro shutdown", typed instead of spoken.
+    /^(necro|neckro|nekro|inacro|necroh)\b[,]?\s*/i,
     // "now create some files in it", "then open it": the next link in a chain.
     /^(?:and|then|now|next|also|so|alright|ok|okay)[,]?\s+/i,
     /^(can|could|would)\s+you\s+(please\s+)?/i,
@@ -343,7 +345,16 @@ export function parseCommand(input: string): Parsed | null {
     }
     let m: RegExpMatchArray | null = null;
 
-    if (/^(exit|quit|stop|goodbye|bye|that's all|nothing else|shut down|go to sleep)\b/i.test(t)) {
+    // "shut down" is the machine, not the assistant: "goodbye" is the assistant.
+    // These run before the exit rule and before the close_app phrase below, which
+    // would otherwise read "shut down" as "close an app called down".
+    if (/^(?:shut\s*down|shutdown|power\s*(?:off|down)|(?:turn|switch)\s+off)\s*(?:(?:the|my)\s+)?(?:laptop|computer|pc|machine|system)?$/i.test(t)) {
+        return { kind: "tool", tool: "shutdown_laptop", args: {} };
+    }
+    if (/^(?:restart|reboot)\s*(?:(?:the|my)\s+)?(?:laptop|computer|pc|machine|system)?$/i.test(t)) {
+        return { kind: "tool", tool: "restart_laptop", args: {} };
+    }
+    if (/^(exit|quit|stop|goodbye|bye|that's all|nothing else|go to sleep)\b/i.test(t)) {
         return { kind: "exit" };
     }
     if (/^(?:done|done it|done it done|that'?s done|finished|all done)$/i.test(t)) {
@@ -356,8 +367,9 @@ export function parseCommand(input: string): Parsed | null {
         return {
             kind: "answer",
             answer:
-                "I can open any installed app, file or folder, control the volume, set timers, lock the screen, and tell you the wifi, battery, time, disk space, memory and temperature. " +
+                "I can open any installed app, file or folder, control the volume, set timers, lock the screen, shut down or restart the laptop, and tell you the wifi, battery, time, disk space, memory and temperature. " +
                 "I can also search, read, create, write and delete the files you authorise. " +
+                "Say goodbye to switch me off, or press Super+Space to wake me again. " +
                 "Just say something like: hey necro, which wifi am I on.",
         };
     }

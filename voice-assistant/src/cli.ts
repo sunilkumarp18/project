@@ -25,7 +25,7 @@ import {
 } from "./learning.ts";
 import { runTool } from "./tools.ts";
 import {
-    daemonStatus, startDaemon, stopDaemon, enableService, disableService, serviceInstalled, DAEMON_LOG,
+    daemonStatus, startDaemon, stopDaemon, enableService, disableService, serviceInstalled, DAEMON_LOG, wakeAssistant,
 } from "./daemon.ts";
 
 const cfgPath = configPath;
@@ -44,6 +44,7 @@ function usage(): void {
   nec habits [--force]   habits noticed in the audit log (suggestions only)
   nec curious            ask about one installed app Necro has not seen mentioned
   nec daemon start|stop|status|enable|disable   background service
+  nec wake               start the assistant and have it greet you (Super+Space)
   nec test-mic           record a few seconds and show what was heard (microphone check)
   nec logs               paths of the conversation and change logs
   nec system [topic]     machine facts: battery, wifi, time, disk, memory, cpu, brightness, volume
@@ -94,6 +95,13 @@ function banner(cfg: Config): void {
     console.log(`  Ctrl+C to stop, or say "stop"\n`);
 }
 
+/** What Necro says when it is woken up (the Super+Space shortcut). */
+function welcomeMessage(): string {
+    const hour = new Date().getHours();
+    const part = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+    return `${part}. Necro is awake and listening.`;
+}
+
 function printTurn(cfg: Config, turn: { answer: string; calls: Array<{ tool: string; ok: boolean; detail: string }> }): void {
     if (turn.calls.length) console.log(`  ↳ ${describeCalls(turn.calls).replace(/\n/g, "\n  ↳ ")}`);
     console.log(`${cfg.name} › ${turn.answer}\n`);
@@ -107,6 +115,12 @@ async function voiceMode(cfg: Config, opts: { verbose: boolean; daemon: boolean 
     const brain = await ensureLocalBrain(cfg, opts.verbose);
     if (opts.verbose && brain === "missing") {
         console.log("  no local model installed — using the offline command parser (run `nec setup`)\n");
+    }
+    // Woken by the shortcut rather than by login: say hello once it can answer.
+    if (process.env.NEC_WAKE_GREETING === "1") {
+        const hello = welcomeMessage();
+        console.log(`${cfg.name} › ${hello}`);
+        await speak(cfg, hello);
     }
     if (opts.verbose) {
         const consolidated = await consolidateIfDue(cfg);
@@ -436,7 +450,9 @@ async function main(): Promise<void> {
         case "__daemon":
             teeDaemonLog(join(RUNTIME_DIR, "daemon.log"));
             await voiceMode(cfg, { verbose: true, daemon: true });
-            return;
+            // The voice loop only returns when the user said goodbye. Exit cleanly so
+            // systemd (Restart=on-failure) leaves the assistant off until it is woken.
+            process.exit(0);
         case "push":
             await pushToTalk(cfg);
             return;
@@ -485,6 +501,12 @@ async function main(): Promise<void> {
         case "daemon":
             daemonCommand(cfg, args);
             return;
+        case "wake": {
+            const res = await wakeAssistant(cfg);
+            if (!res.ok) console.error(`! ${res.detail}`);
+            else console.log(res.detail);
+            return;
+        }
         case "test-mic":
         case "mic":
             await testMic(cfg);

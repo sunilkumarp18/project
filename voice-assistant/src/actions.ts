@@ -8,6 +8,9 @@ import { systemReport, type InfoTopic } from "./systeminfo.ts";
 
 const TIMERS_FILE = join(DATA_DIR, "timers.json");
 
+/** Seconds between the spoken confirmation and the machine going down. */
+const POWER_DELAY_SECONDS = 10;
+
 /** The last app this process launched, so "close it" has an unambiguous target. */
 let lastOpened: { id: string; name: string; exec: string; args: string[] } | null = null;
 
@@ -545,6 +548,45 @@ export function lockScreen(): { ok: boolean; text: string } {
     const res = run("loginctl", ["lock-session"]);
     audit({ tool: "lock_screen", ok: res.ok, detail: res.out.slice(0, 120) || "locked" });
     return res.ok ? { ok: true, text: "Screen locked." } : { ok: false, text: `Could not lock the screen: ${res.out}` };
+}
+
+/**
+ * Power the machine off (or restart it). The answer has to be spoken first, so the
+ * command runs two seconds out instead of taking the laptop down mid-sentence.
+ * -i ignores a block inhibitor (a browser or the desktop session holding shutdown),
+ * and the session fallback covers a machine where logind refuses the user.
+ */
+function schedulePower(action: "poweroff" | "reboot"): { ok: boolean; text: string } {
+    const sessionFlag = action === "poweroff" ? "--power-off" : "--reboot";
+    // Ask logind first: it powers off straight away. gnome-session-quit opens the
+    // desktop's "Power Off - the system will power off automatically in 60 seconds"
+    // dialog, which reads as a 60-second delay, so it is only the fallback for a
+    // machine where logind refuses the user. -i overrides block inhibitors (a browser
+    // or the shell otherwise holds shutdown back).
+    const script = `sleep ${POWER_DELAY_SECONDS}; systemctl ${action} -i --no-block || gnome-session-quit ${sessionFlag} --no-prompt`;
+    try {
+        const child = spawn("sh", ["-c", script], { detached: true, stdio: "ignore" });
+        child.unref();
+    } catch (err) {
+        return { ok: false, text: `I couldn't ${action === "poweroff" ? "shut the laptop down" : "restart the laptop"}: ${(err as Error).message}` };
+    }
+    audit({ tool: action === "poweroff" ? "shutdown_laptop" : "restart_laptop", ok: true, detail: `scheduled in ${POWER_DELAY_SECONDS}s` });
+    return {
+        ok: true,
+        text: action === "poweroff"
+            ? `Shutting the laptop down in ${POWER_DELAY_SECONDS} seconds. Goodbye.`
+            : `Restarting the laptop in ${POWER_DELAY_SECONDS} seconds.`,
+    };
+}
+
+/** Power off the laptop itself - not the assistant. */
+export function shutDownLaptop(): { ok: boolean; text: string } {
+    return schedulePower("poweroff");
+}
+
+/** Restart the laptop. */
+export function restartLaptop(): { ok: boolean; text: string } {
+    return schedulePower("reboot");
 }
 
 export function notify(args: { title?: string; text?: string }): { ok: boolean; text: string } {

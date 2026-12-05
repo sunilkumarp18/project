@@ -30,14 +30,25 @@ if ! have cmake; then
 fi
 
 # ---- whisper.cpp ----
-if [ ! -x "$RT/bin/whisper-cli" ]; then
+# The build links libwhisper/libggml shared objects. A plain cmake build records the
+# build tree in its runpath, which a reboot wipes (/tmp), leaving the binary unable to
+# start with "libwhisper.so.1: cannot open shared object file". Build with $ORIGIN so
+# the libraries beside the binary are always found, and rebuild if they went missing.
+whisper_broken() {
+  [ -x "$RT/bin/whisper-cli" ] || return 0
+  ldd "$RT/bin/whisper-cli" 2>/dev/null | grep -q "not found"
+}
+if whisper_broken; then
   say "building whisper.cpp"
   curl -fsSL -o "$WORK/whisper.tgz" https://github.com/ggerganov/whisper.cpp/archive/refs/heads/master.tar.gz
   tar xzf "$WORK/whisper.tgz" -C "$WORK"
-  cmake -S "$WORK/whisper.cpp-master" -B "$WORK/wbuild" -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF >/dev/null
+  cmake -S "$WORK/whisper.cpp-master" -B "$WORK/wbuild" -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF \
+    -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH='$ORIGIN' >/dev/null
   cmake --build "$WORK/wbuild" -j "$(nproc)" --target whisper-cli >/dev/null
+  rm -f "$RT/bin"/lib*.so*
   cp "$WORK/wbuild/bin/whisper-cli" "$RT/bin/"
   cp "$WORK/wbuild/bin"/lib*.so* "$RT/bin/" 2>/dev/null || true
+  ldd "$RT/bin/whisper-cli" 2>/dev/null | grep -q "not found" && say "whisper-cli still cannot find its libraries"
 fi
 
 if [ ! -s "$RT/models/$WHISPER_MODEL" ]; then
@@ -97,11 +108,12 @@ fi
 
 
 # ---- llama.cpp + model ----
-if [ ! -x "$RT/llama/llama-server" ]; then
+if [ ! -x "$RT/llama/llama-server" ] || ldd "$RT/llama/llama-server" 2>/dev/null | grep -q "not found"; then
   say "building llama.cpp (local language model server)"
   curl -fsSL -o "$WORK/llama.tgz" https://github.com/ggml-org/llama.cpp/archive/refs/heads/master.tar.gz
   tar xzf "$WORK/llama.tgz" -C "$WORK"
-  cmake -S "$WORK/llama.cpp-master" -B "$WORK/lbuild" -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DGGML_NATIVE=ON >/dev/null
+  cmake -S "$WORK/llama.cpp-master" -B "$WORK/lbuild" -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DGGML_NATIVE=ON \
+    -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON -DCMAKE_INSTALL_RPATH='$ORIGIN' >/dev/null
   cmake --build "$WORK/lbuild" -j "$(nproc)" --target llama-server llama-cli >/dev/null
   cp "$WORK/lbuild/bin/llama-server" "$WORK/lbuild/bin/llama-cli" "$RT/llama/"
   cp "$WORK/lbuild/bin"/*.so* "$RT/llama/" 2>/dev/null || true

@@ -45,6 +45,11 @@ export function transcribePcm(cfg: Config, pcm: Buffer): Transcription {
     }
 }
 
+/** The bundled binary's own folder first, then whatever the caller already had. */
+export function libraryPathFor(binary: string): string {
+    return [dirname(binary), process.env.LD_LIBRARY_PATH].filter(Boolean).join(":");
+}
+
 export function transcribeWav(cfg: Config, wavPath: string): Transcription {
     const started = Date.now();
     const prompt = voicePrompt();
@@ -63,7 +68,11 @@ export function transcribeWav(cfg: Config, wavPath: string): Transcription {
     // Product names, folders and the wake word are the words whisper most often
     // invents; an initial prompt is local text and makes the same audio cheaper to read.
     if (prompt) args.push("--prompt", prompt);
-    const res = spawnSync(cfg.stt.binary, args, { encoding: "utf8", timeout: 120000, maxBuffer: 8 * 1024 * 1024 });
+    // A whisper.cpp build links its own libwhisper/libggml, which nec keeps beside the
+    // binary. Those were built with a runpath into the build tree, so the folder has to
+    // be on the loader path explicitly or transcription dies with exit 127.
+    const env = { ...process.env, LD_LIBRARY_PATH: libraryPathFor(cfg.stt.binary) };
+    const res = spawnSync(cfg.stt.binary, args, { encoding: "utf8", timeout: 120000, maxBuffer: 8 * 1024 * 1024, env });
 
     if (res.error) throw new Error(`whisper-cli failed: ${res.error.message}`);
     if (res.status !== 0 && !res.stdout) {

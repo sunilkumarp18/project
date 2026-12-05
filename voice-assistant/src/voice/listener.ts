@@ -91,6 +91,9 @@ export function extractWake(text: string, words: string[]): WakeMatch {
  * Ways of saying "I am done". Inside a chain they end the conversation politely
  * instead of stopping the assistant.
  */
+/** Words that switch the assistant itself off, as opposed to ending one exchange. */
+const DISMISS = /^(?:hey\s+|ok(?:ay)?\s+|hi\s+|hello\s+)?(?:necro\s+)?(?:goodbye|bye|bye[\s-]?bye|exit|quit|stop|go to sleep)[.!?]*$/i;
+
 const CHAIN_END =
     /^(?:no|nope|nah|nothing|nothing else|nothing more|that'?s all|that'?s it|that is all|that is it|all good|i'?m good|we'?re good|i'?m done|stop|stop it|quit|exit|bye|goodbye|no thanks|no thank you|thanks|thank you|thank you necro|okay thanks|ok thanks|okay thank you|never ?mind)[.!?]*$/i;
 
@@ -289,13 +292,19 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
             if (opts.verbose) console.log(`\n  you  › ${command}`);
 
             const parsed = parseCommand(command);
-            if (parsed?.kind === "exit" || (inChain && CHAIN_END.test(command.trim()))) {
-                if (wakeHit) {
-                    // Said with the name: that is the assistant being dismissed.
+            // "goodbye", "bye", "exit": the assistant switches itself off, wake word or
+            // not. "shut down" is a machine command and arrives as a tool instead.
+            // "that's all" inside a conversation only ends the chain, so a polite close
+            // does not switch the assistant off.
+            if (parsed?.kind === "exit") {
+                const dismissive = DISMISS.test(command.trim());
+                if (!(inChain && !dismissive)) {
                     logConversation({ heard: heardText, accepted: true, command, answer: "Goodbye." }, cfg.logs?.conversationMaxBytes);
                     await speak(cfg, "Goodbye.");
                     break;
                 }
+            }
+            if (inChain && CHAIN_END.test(command.trim())) {
                 // "that's all", "no thanks": the chain is over, the assistant stays.
                 await endChain(heardText, command);
                 continue;

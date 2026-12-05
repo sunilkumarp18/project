@@ -526,6 +526,8 @@ const TOOL_LABEL: Record<string, string> = {
     close_app: "close an app",
     open_path: "open a file or folder",
     open_url: "open a web page",
+    shutdown_laptop: "shut the laptop down",
+    restart_laptop: "restart the laptop",
     create_directory: "make a folder",
     create_files: "make files",
     write_file: "write a file",

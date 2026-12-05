@@ -50,7 +50,7 @@ export function daemonStatus(): { running: boolean; pid: number | null; detail: 
     return { running: false, pid: null, detail: "not running" };
 }
 
-export async function startDaemon(cfg: Config): Promise<{ ok: boolean; detail: string }> {
+export async function startDaemon(cfg: Config, opts: { greet?: boolean } = {}): Promise<{ ok: boolean; detail: string }> {
     const status = daemonStatus();
     if (status.running) return { ok: true, detail: `already running (pid ${status.pid})` };
     mkdirSync(DATA_DIR, { recursive: true });
@@ -58,6 +58,7 @@ export async function startDaemon(cfg: Config): Promise<{ ok: boolean; detail: s
     const child = spawn(process.execPath, [CLI, "__daemon"], {
         detached: true,
         stdio: ["ignore", logFd, logFd],
+        env: opts.greet ? { ...process.env, NEC_WAKE_GREETING: "1" } : process.env,
     });
     child.unref();
     closeSync(logFd);
@@ -108,12 +109,12 @@ StandardOutput=append:${DAEMON_LOG}
 StandardError=append:${DAEMON_LOG}
 # The assistant does not need privilege changes, kernel control or a writable
 # system tree. Keep the user service useful without giving a voice command a way
-# to widen its own reach.
+# to widen its own reach. (ProtectKernelModules is left out: a user service cannot
+# drop the capability it needs, so systemd refuses to start the unit at all.)
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=full
 ProtectControlGroups=yes
-ProtectKernelModules=yes
 ProtectKernelTunables=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictSUIDSGID=yes
@@ -135,11 +136,13 @@ export function enableService(): { ok: boolean; detail: string } {
     writeFileSync(UNIT_FILE, unitContent());
     systemctl(["daemon-reload"]);
     const res = systemctl(["enable", "--now", "nec.service"]);
+    const hotkey = enableHotkey();
+    const shortcut = hotkey.ok ? `; ${hotkey.detail}` : "";
     return {
         ok: res.ok,
         detail: res.ok
-            ? `installed ${UNIT_FILE} and started it; it will also start at login`
-            : `installed ${UNIT_FILE} but could not start: ${res.out}`,
+            ? `installed ${UNIT_FILE} and started it; it will also start at login${shortcut}`
+            : `installed ${UNIT_FILE} but could not start: ${res.out}${shortcut}`,
     };
 }
 
@@ -148,9 +151,75 @@ export function disableService(): { ok: boolean; detail: string } {
     systemctl(["disable", "--now", "nec.service"]);
     try { unlinkSync(UNIT_FILE); } catch { /* ignore */ }
     systemctl(["daemon-reload"]);
-    return { ok: true, detail: `removed ${UNIT_FILE}` };
+    const hotkey = disableHotkey();
+    return { ok: true, detail: `removed ${UNIT_FILE}${hotkey.ok ? ` and ${hotkey.detail}` : ""}` };
 }
 
 export function serviceInstalled(): boolean {
     return existsSync(UNIT_FILE);
+}
+
+/**
+ * Start the always-listening service on demand (the Super+Space shortcut) and have it
+ * greet the user. systemd passes the user manager's environment to the units it
+ * starts, so the greeting flag reaches the daemon without a second process that would
+ * compete for the microphone.
+ */
+export async function wakeAssistant(cfg: Config): Promise<{ ok: boolean; detail: string }> {
+    if (Bun.which("systemctl") && serviceInstalled()) {
+        systemctl(["set-environment", "NEC_WAKE_GREETING=1"]);
+        const active = systemctl(["is-active", "nec.service"]).out.trim() === "active";
+        const res = systemctl([active ? "restart" : "start", "nec.service"]);
+        systemctl(["unset-environment", "NEC_WAKE_GREETING"]);
+        return res.ok
+            ? { ok: true, detail: `${active ? "restarted" : "started"} the assistant; it will greet you` }
+            : { ok: false, detail: `could not wake the assistant: ${res.out}` };
+    }
+    const started = await startDaemon(cfg, { greet: true });
+    return started.ok
+        ? { ok: true, detail: "started the assistant; it will greet you" }
+        : { ok: false, detail: started.detail };
+}
+
+const HOTKEY_SCHEMA = "org.gnome.settings-daemon.plugins.media-keys";
+const HOTKEY_PATH = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nec-wake/";
+const HOTKEY_BINDING = "<Super>space";
+
+function gsettings(args: string[]): { ok: boolean; out: string } {
+    const res = Bun.spawnSync(["gsettings", ...args], { stdout: "pipe", stderr: "pipe" });
+    return { ok: res.exitCode === 0, out: (res.stdout.toString() + res.stderr.toString()).trim() };
+}
+
+/** GNOME's list of custom shortcuts, with this one added or removed. */
+function hotkeyPaths(include: boolean): string[] {
+    const raw = gsettings(["get", HOTKEY_SCHEMA, "custom-keybindings"]).out;
+    const paths = [...raw.matchAll(/'([^']+)'/g)].map((m) => m[1]).filter((p) => p !== HOTKEY_PATH);
+    if (include) paths.push(HOTKEY_PATH);
+    return paths;
+}
+
+function writeHotkeyPaths(paths: string[]): void {
+    gsettings(["set", HOTKEY_SCHEMA, "custom-keybindings", `[${paths.map((p) => `'${p}'`).join(", ")}]`]);
+}
+
+/** Super+Space wakes the assistant, the same command the user can run by hand. */
+export function enableHotkey(): { ok: boolean; detail: string } {
+    if (!Bun.which("gsettings")) return { ok: false, detail: "gsettings is not available (no GNOME desktop)" };
+    writeHotkeyPaths(hotkeyPaths(true));
+    const base = `${HOTKEY_SCHEMA}.custom-keybinding:${HOTKEY_PATH}`;
+    gsettings(["set", base, "name", "Necro wake"]);
+    gsettings(["set", base, "command", `${join(import.meta.dir, "..", "bin", "nec")} wake`]);
+    const bound = gsettings(["set", base, "binding", HOTKEY_BINDING]);
+    if (!bound.ok) return { ok: false, detail: `could not bind ${HOTKEY_BINDING}: ${bound.out}` };
+    // GNOME also switches keyboard layouts on these keys on many installs; report it
+    // rather than silently taking the shortcut.
+    const layoutKeys = gsettings(["get", "org.gnome.desktop.wm.keybindings", "switch-input-source"]).out;
+    const conflict = layoutKeys.includes(`'${HOTKEY_BINDING}'`) ? ", but GNOME also uses it to switch keyboard layouts" : "";
+    return { ok: true, detail: `installed the ${HOTKEY_BINDING} shortcut to wake Necro${conflict}` };
+}
+
+export function disableHotkey(): { ok: boolean; detail: string } {
+    if (!Bun.which("gsettings")) return { ok: false, detail: "gsettings is not available" };
+    writeHotkeyPaths(hotkeyPaths(false));
+    return { ok: true, detail: "removed the wake shortcut" };
 }
