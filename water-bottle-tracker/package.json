@@ -1,0 +1,16 @@
+{
+  "name": "water-log",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build src/worker.js --outfile=dist/worker.js --target=browser --format=esm",
+    "dev": "wrangler dev"
+  },
+  "dependencies": {
+    "@freebuff/auth": "^0.1.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.170.0"
+  }
+}
