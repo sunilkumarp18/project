@@ -842,8 +842,14 @@ def run(cfg: Config, out=print) -> int:
               "BASH_COMMAND == __kbd_dashboard_done*" in text)
         check("the hook measures before the prompt",
               "EPOCHREALTIME" in text)
+        check("the hook resets after the prompt hooks",
+              "__kbd_dashboard_ready" in text)
+        check("the hook upgrades an older install",
+              'PROMPT_COMMAND="${PROMPT_COMMAND}; __kbd_dashboard_ready"' in text)
+        check("the send does not join the job table",
+              "( printf 'event command_finished" in text)
         check("the hook runs before an existing prompt command",
-              '"__kbd_dashboard_done; ${PROMPT_COMMAND}"' in text
+              '"__kbd_dashboard_done; ${PROMPT_COMMAND}; __kbd_dashboard_ready"' in text
               or "(__kbd_dashboard_done" in text)
         with tempfile.TemporaryDirectory() as hook_folder:
             hook_folder = Path(hook_folder)
@@ -853,7 +859,7 @@ def run(cfg: Config, out=print) -> int:
             interactive_hook = bash_block("/tmp/kd.sock", "/tmp/kbd-dashboard", 1)
             interactive_rc.write_text(
                 "PS1='TEST> '\n"
-                f"PROMPT_COMMAND='echo prior:$? >> {prior}'\n"
+                f"PROMPT_COMMAND='echo prior:$? >> {prior}; sleep 1'\n"
                 + interactive_hook
                 + f"\n__kbd_dashboard_send() {{ echo \"$1 $2\" >> {sent}; }}\n",
                 encoding="utf-8",
@@ -865,6 +871,7 @@ def run(cfg: Config, out=print) -> int:
                     f"source {interactive_rc}\n"
                     "sleep 1\n"
                     "sleep 1 && false\n"
+                    "true\n"
                     "exit\n"
                 ),
                 capture_output=True,
@@ -888,8 +895,54 @@ def run(cfg: Config, out=print) -> int:
             )
             check(
                 "an existing prompt command sees the command's status",
-                bool(prior_lines) and prior_lines[-1] == "prior:1",
+                "prior:1" in prior_lines,
                 repr(prior_lines),
+            )
+            # A shell that loaded an older block gets the reset when the rc is
+            # sourced again, so `source ~/.bashrc` repairs the running shell.
+            older_rc = hook_folder / "older-rc"
+            older_sent = hook_folder / "older-sent"
+            older_rc.write_text(
+                "PS1='TEST> '\n"
+                "prompt_hook() { sleep 1; }\n"
+                "__kbd_dashboard_done() { :; }\n"
+                "__kbd_dashboard_mark_old() {\n"
+                "    if [[ $BASH_COMMAND == __kbd_dashboard_done* ]]; then\n"
+                "        return 0\n"
+                "    fi\n"
+                "    if [[ -z ${__kbd_dashboard_armed:-} ]]; then\n"
+                "        __kbd_dashboard_armed=1\n"
+                "        __kbd_dashboard_start=${EPOCHREALTIME//[.,]/}\n"
+                "    fi\n"
+                "}\n"
+                "PROMPT_COMMAND='__kbd_dashboard_done; prompt_hook'\n"
+                "trap '__kbd_dashboard_mark_old' DEBUG\n"
+                + bash_block("/tmp/kd.sock", "/tmp/kbd-dashboard", 1)
+                + f"\n__kbd_dashboard_send() {{ echo \"$1 $2\" >> {older_sent}; }}\n",
+                encoding="utf-8",
+            )
+            shell = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-i"],
+                input=(
+                    f"source {older_rc}\n"
+                    f"source {older_rc}\n"
+                    "sleep 1\n"
+                    "true\n"
+                    "exit\n"
+                ),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            older_lines = (
+                older_sent.read_text(encoding="utf-8").splitlines()
+                if older_sent.exists()
+                else []
+            )
+            check(
+                "the migration upgrades a running shell",
+                [line.split()[0] for line in older_lines] == ["0"],
+                repr((older_lines, shell.stderr[-80:])),
             )
         check("removing the hook works", remove_hook(rc))
         text = rc.read_text(encoding="utf-8")

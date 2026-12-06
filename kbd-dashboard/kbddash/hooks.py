@@ -29,11 +29,11 @@ def _send_function(socket: str, launcher: str) -> str:
     __kbd_dashboard_launcher={launch}
     __kbd_dashboard_send() {{
         if command -v nc >/dev/null 2>&1; then
-            printf 'event command_finished %s %s\\n' "$1" "$2" |
-                nc -U -w 1 "$__kbd_dashboard_socket" >/dev/null 2>&1 &
+            ( printf 'event command_finished %s %s\\n' "$1" "$2" |
+                nc -U -w 1 "$__kbd_dashboard_socket" >/dev/null 2>&1 & )
         else
-            command "$__kbd_dashboard_launcher" event command_finished "$1" "$2" \\
-                >/dev/null 2>&1 &
+            ( command "$__kbd_dashboard_launcher" event command_finished "$1" "$2" \\
+                >/dev/null 2>&1 & )
         fi
     }}"""
 
@@ -53,7 +53,8 @@ if [[ $- == *i* ]]; then
         __kbd_dashboard_mark() {{
             # PROMPT_COMMAND below is itself a DEBUG command. Measuring it
             # would reset the start to now and hide every long command.
-            if [[ $BASH_COMMAND == __kbd_dashboard_done* ]]; then
+            if [[ $BASH_COMMAND == __kbd_dashboard_done* ||
+                  $BASH_COMMAND == __kbd_dashboard_ready* ]]; then
                 return 0
             fi
             if [[ -z ${{__kbd_dashboard_armed:-}} ]]; then
@@ -77,19 +78,35 @@ if [[ $- == *i* ]]; then
         __kbd_dashboard_armed=
         return "$status"
     }}
+    # Reset after every prompt hook. Without it the DEBUG trap marks the
+    # first prompt command (e.g. starship) as the start, so time spent at
+    # the prompt would count as command time.
+    __kbd_dashboard_ready() {{
+        __kbd_dashboard_start=
+        __kbd_dashboard_armed=
+    }}
     # Run before any existing prompt hooks: a prompt command would
     # overwrite $?, and the goal is to report the command that just
-    # finished, not another prompt hook. Sourcing the rc twice must not
-    # install the prompt hook twice.
+    # finished, not another prompt hook. Run the reset last so the next
+    # command marks its own start. Sourcing the rc twice must not
+    # install the prompt hooks twice.
     if [[ "${{PROMPT_COMMAND[*]:-}}" != *__kbd_dashboard_done* ]]; then
         if [[ -n ${{PROMPT_COMMAND:-}} ]]; then
             if [[ ${{PROMPT_COMMAND@a}} == *a* ]]; then
-                PROMPT_COMMAND=(__kbd_dashboard_done "${{PROMPT_COMMAND[@]}}")
+                PROMPT_COMMAND=(__kbd_dashboard_done "${{PROMPT_COMMAND[@]}}" __kbd_dashboard_ready)
             else
-                PROMPT_COMMAND="__kbd_dashboard_done; ${{PROMPT_COMMAND}}"
+                PROMPT_COMMAND="__kbd_dashboard_done; ${{PROMPT_COMMAND}}; __kbd_dashboard_ready"
             fi
         else
-            PROMPT_COMMAND="__kbd_dashboard_done"
+            PROMPT_COMMAND="__kbd_dashboard_done; __kbd_dashboard_ready"
+        fi
+    elif [[ "${{PROMPT_COMMAND[*]:-}}" != *__kbd_dashboard_ready* ]]; then
+        # Upgrade a block installed before the reset existed, so
+        # `source ~/.bashrc` repairs the current shell too.
+        if [[ ${{PROMPT_COMMAND@a}} == *a* ]]; then
+            PROMPT_COMMAND=( "${{PROMPT_COMMAND[@]}}" __kbd_dashboard_ready )
+        else
+            PROMPT_COMMAND="${{PROMPT_COMMAND}}; __kbd_dashboard_ready"
         fi
     fi
 fi
