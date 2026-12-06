@@ -1,10 +1,12 @@
-"""The one daemon: sensors in, layers merged, one battery bar out.
+"""The one daemon: sensors in, layers merged, one keyboard out.
 
 A fixed 30 fps loop composites the static base colour, the typing glow, the
-battery or Wi-Fi bar, the hot CPU/GPU ends and the temporary event wave. It
-never captures or requests the screen. Writes to the keyboard are capped and
-deduplicated; a write error backs off instead of killing the whole dashboard,
-while a missing keyboard at startup is a real error.
+battery bar or weather idle, the hot CPU/GPU ends and the temporary event
+wave. It never captures or requests the screen. When ambient-keys is on, the
+dashboard yields the shared keyboard at idle and preempts it only for alerts
+and heat. Writes are capped and deduplicated; a write error backs off instead
+of killing the dashboard, while a missing keyboard at startup is a real
+error.
 """
 
 from __future__ import annotations
@@ -16,27 +18,34 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
-from . import __version__
+from . import __version__, arbiter
 from .animations import (
     AlertWave,
     AnimationManager,
     Chase,
+    DangerBlink,
     DirectionalWave,
     DoubleFlash,
+    FaceScan,
+    Ripple,
     VoicePulse,
     Wave,
+    WeatherFlash,
+    GREEN,
     YELLOW,
 )
 from .color import hex_to_rgb, rgb_to_hex
 from .compositor import MODE_CYCLE, Compositor, FrameResult
 from .config import Config
 from .notifications import NotificationWatcher
-from .output import OutputBusy, OutputLease, build as build_output
+from .output import OutputLease, build as build_output, read_zones
 from .protocol import Action
 from .sensors import SensorHub, Snapshot
 from .server import EventServer
 from .state import WaterTracker
 from .system import competing_ambient_keys, machine_label
+from .watcher import JournalWatcher
+from .weather import Weather, WeatherWatcher, tint
 
 #: Frame, event and write counters reported by status.
 @dataclass
@@ -45,10 +54,34 @@ class Stats:
     frames: int = 0
     writes: int = 0
     skipped: int = 0
+    yielded: int = 0
     events: int = 0
     ignored: int = 0
     errors: int = 0
     sensor_polls: int = 0
+
+
+def full_charge_transition(previous: Snapshot, snapshot: Snapshot) -> bool:
+    """Whether this poll is the moment a charge reaches 100%.
+
+    A daemon that starts while the battery is already full must not celebrate
+    again, so the previous reading has to be a real one below 100%.
+    """
+    now_full = (
+        snapshot.battery_plugged is True
+        and snapshot.battery_percent is not None
+        and float(snapshot.battery_percent) >= 99.5
+    )
+    was_full = (
+        previous.battery_plugged is True
+        and previous.battery_percent is not None
+        and float(previous.battery_percent) >= 99.5
+    )
+    return bool(
+        now_full
+        and not was_full
+        and previous.battery_percent is not None
+    )
 
 
 def _battery_status(percent: float | None, low: float) -> float | None:
@@ -87,6 +120,16 @@ class Dashboard:
         self.notifications = NotificationWatcher(
             cfg.notifications.enabled, self._notification_from_thread, self.log
         )
+        self.weather = WeatherWatcher(
+            cfg.weather, self._weather_from_thread, self.log
+        )
+        self.journal = JournalWatcher(
+            cfg.watch.enabled,
+            self._journal_from_thread,
+            self.log,
+            sudo=cfg.watch.sudo,
+            face=cfg.watch.face,
+        )
         self.server = EventServer(
             self,
             cfg.dashboard.socket,
@@ -116,7 +159,14 @@ class Dashboard:
         self._fan_reference: tuple[float | None, float | None] = (None, None)
         self._water_due_sent = False
         self._battery_logged = False
-        self._competing_logged = False
+        self._ambient_process = ""
+        self._yielded_write = False
+        self._had_override = False
+        self._weather_value: Weather | None = None
+        self._weather_idle = False
+        self._last_weather_kind = ""
+        self._last_full_wave = -1e9
+        self._journal_sudo_at = -1e9
 
     # -- event sink ------------------------------------------------------
 
@@ -302,6 +352,74 @@ class Dashboard:
             )
             message = self.manager.submit(animation, now, key="flash", gap=0.0)
 
+        elif event == "danger":
+            reason = args[0] if args else "danger"
+            animation = DangerBlink(
+                name=f"danger:{reason}",
+                group="danger",
+                priority=85,
+            )
+            message = self.manager.submit(
+                animation,
+                now,
+                key="danger",
+                gap=max(2.5, float(self.cfg.events.min_gap)),
+            )
+            self.log(f"  danger    {reason}")
+
+        elif event == "face":
+            state = args[0] if args else "scanning"
+            if state == "idle":
+                self.manager.cancel_group("face")
+                message = "face idle; cleared"
+            elif state == "success":
+                animation = DirectionalWave(
+                    color=GREEN,
+                    duration=1.6,
+                    reverse=False,
+                    name="face:success",
+                    group="face",
+                    priority=80,
+                )
+                message = self.manager.submit(
+                    animation,
+                    now,
+                    key="face:success",
+                    gap=1.0,
+                    replace_group=True,
+                )
+            elif state == "failure":
+                # Two full slow bursts. Do not pass a shorter duration: that
+                # truncates the second burst now that the envelope is slow.
+                animation = DangerBlink(
+                    bursts=2,
+                    name="face:failure",
+                    group="face",
+                    priority=80,
+                )
+                message = self.manager.submit(
+                    animation,
+                    now,
+                    key="face:failure",
+                    gap=1.0,
+                    replace_group=True,
+                )
+            else:
+                animation = FaceScan(
+                    duration=float(self.cfg.watch.face_timeout)
+                )
+                message = self.manager.submit(
+                    animation, now, replace_group=True
+                )
+            self.log(f"  face      {state} · {message}")
+
+        elif event == "charge_complete":
+            animation = Ripple(name="charge:full", group="charge", priority=65)
+            message = self.manager.submit(
+                animation, now, key="charge", gap=1.0
+            )
+            self.log(f"  charge    full · {message}")
+
         else:  # the protocol already rejects this; keep the sink safe
             return {"ok": False, "error": f"unknown event {event}"}
 
@@ -312,6 +430,74 @@ class Dashboard:
             "active": self.manager.active,
             "queue": self.manager.queue_len,
         }
+
+    def _override_reason(self, snapshot: Snapshot) -> str:
+        """What the dashboard must show over ambient-keys right now."""
+        if self.manager.current is not None or self.manager.queue:
+            return "animation"
+        if snapshot.is_battery_low(self.cfg.status.battery_low):
+            return "low battery"
+        if (
+            snapshot.cpu_temp is not None
+            and snapshot.cpu_temp >= float(self.cfg.status.cpu_hot)
+        ) or (
+            snapshot.gpu_temp is not None
+            and snapshot.gpu_temp >= float(self.cfg.status.gpu_hot)
+        ):
+            return "heat"
+        return ""
+
+    def _ambient_active(self) -> bool:
+        """Whether ambient-keys currently owns the screen mimic.
+
+        Its fresh lease is the primary signal. An ambient-keys that is
+        switched off holds priority 5, below the dashboard's idle bar, so it
+        does not keep the bar away. The process scan covers the first moment
+        after ``lightOn`` and an older checkout without the lease.
+        """
+        lease = arbiter.holder()
+        if lease is not None and lease.owner == arbiter.OWNER_DASHBOARD:
+            # A fresh dashboard lease is authoritative. If the mimic were
+            # screen-active it would have outranked this idle lease (40 > 10);
+            # a switched-off mimic (5) must not keep the bar away. Trusting
+            # the process scan here would alternate ownership every frame.
+            return False
+        if lease is not None and lease.owner == arbiter.OWNER_AMBIENT:
+            return lease.priority > arbiter.PRIORITY_AMBIENT_OFF
+        return bool(self._ambient_process)
+
+    def _ambient_running(self) -> bool:
+        """Whether the mimic process is alive, even while an alert owns it.
+
+        Used only to pick the heat layer's base: when the dashboard holds a
+        priority-100 alert lease the mimic's own lease is not visible, but
+        its process still tells us the keyboard underneath is a screen
+        colour rather than the dashboard's battery bar.
+        """
+        return bool(self._ambient_process)
+
+    def _take_lease(self, priority: int, reason: str) -> arbiter.Lease:
+        """Claim the shared keyboard, except in a dry run.
+
+        A dry run writes only to the log, so it must never refresh or drop
+        the live daemon's lease (the owner string would be the same).
+        """
+        if self.dry_run:
+            now = time.monotonic()
+            return arbiter.Lease(
+                owner=arbiter.OWNER_DASHBOARD,
+                priority=priority,
+                reason=reason,
+                until=now + arbiter.TTL,
+                pid=os.getpid(),
+            )
+        return arbiter.claim(
+            arbiter.OWNER_DASHBOARD, priority, reason
+        )
+
+    def _drop_lease(self) -> None:
+        if not self.dry_run:
+            arbiter.release(arbiter.OWNER_DASHBOARD)
 
     def _wifi_change(
         self, previous: Snapshot, snapshot: Snapshot
@@ -381,6 +567,64 @@ class Dashboard:
         except RuntimeError:
             pass
 
+    def _weather_from_thread(self, weather: Weather) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        try:
+            loop.call_soon_threadsafe(self._weather_update, weather)
+        except RuntimeError:
+            pass
+
+    def _weather_update(self, weather: Weather) -> None:
+        self._weather_value = weather
+        previous = self._last_weather_kind
+        self._last_weather_kind = weather.kind
+        self.log(
+            f"  weather   {weather.temperature:.1f}°C · {weather.kind}"
+            f" · {weather.place or f'{weather.latitude:.2f},{weather.longitude:.2f}'}"
+        )
+        if (
+            self._weather_idle
+            and weather.kind == "thunder"
+            and previous != "thunder"
+        ):
+            now = time.monotonic()
+            message = self.manager.submit(
+                WeatherFlash(), now, key="weather", gap=5.0
+            )
+            self.log(f"  weather   thunder warning · {message}")
+
+    def _journal_from_thread(self, kind: str, value: str) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        try:
+            if kind == "danger":
+                loop.call_soon_threadsafe(self._journal_danger, value)
+            elif kind == "face":
+                loop.call_soon_threadsafe(self._journal_face, value)
+        except RuntimeError:
+            pass
+
+    def _journal_danger(self, command: str) -> None:
+        now = time.monotonic()
+        if now - self._journal_sudo_at < 2.5:
+            return
+        self._journal_sudo_at = now
+        try:
+            self.submit(Action("danger", (command,)))
+        except Exception as exc:  # noqa: BLE001 - journal feedback is best effort
+            self.log(f"  journal   sudo event failed: {exc}")
+
+    def _journal_face(self, state: str) -> None:
+        if state not in ("success", "failure"):
+            return
+        try:
+            self.submit(Action("face", (state,)))
+        except Exception as exc:  # noqa: BLE001 - journal feedback is best effort
+            self.log(f"  journal   face event failed: {exc}")
+
     def _notification_event(self, app: str) -> None:
         try:
             self.submit(Action("notification", (app,)))
@@ -393,6 +637,7 @@ class Dashboard:
         now = time.monotonic()
         snapshot = self._snapshot
         result = self._result
+        holder = arbiter.holder()
         return {
             "ok": True,
             "name": "kbd-dashboard",
@@ -433,6 +678,16 @@ class Dashboard:
             "typing": self.hub.typing.facts(),
             "water": self.water.status(now=time.time()),
             "base": {"color": rgb_to_hex(self.base[0])},
+            "ambient": {
+                "process": self._ambient_process,
+                "lease": holder.facts() if holder is not None else None,
+                "yielding": bool(self._yielded_write),
+            },
+            "weather": self.weather.facts()
+            | {
+                "idle": bool(self._weather_idle),
+            },
+            "watch": self.journal.facts(),
             "events": {
                 "active": self.manager.active,
                 "queue": self.manager.queue_len,
@@ -459,7 +714,9 @@ class Dashboard:
         self._sink_log_at = now
         self.log(f"  output    {message}")
 
-    def _write(self, now: float, result: FrameResult) -> None:
+    def _write(
+        self, now: float, result: FrameResult, force: bool = False
+    ) -> None:
         if now < self._sink_ready_at:
             self.stats.skipped += 1
             return
@@ -478,11 +735,13 @@ class Dashboard:
             1.0, float(self.cfg.color.max_writes_per_sec)
         )
         keepalive = now - self._last_write >= float(self.cfg.color.keepalive)
-        if not ((changed and due) or keepalive):
+        if not ((changed and due) or keepalive or force):
             self.stats.skipped += 1
             return
         try:
-            self.output.write(zones, brightness, 0.0, force=keepalive)
+            self.output.write(
+                zones, brightness, 0.0, force=keepalive or force
+            )
         except Exception as exc:  # noqa: BLE001 - back off, never die here
             self.stats.errors += 1
             self._sink_failures += 1
@@ -505,18 +764,79 @@ class Dashboard:
         while not self._stop.is_set():
             now = time.monotonic()
             snapshot = self._snapshot
-            result = self.compositor.render(
-                now, snapshot, self.base, mode=self.display_mode
+            override = self._override_reason(snapshot)
+            if not override and self._had_override:
+                # An alert just ended. Drop its priority-100 lease now, or
+                # ambient-keys would be blocked for the rest of its TTL.
+                self._drop_lease()
+            self._had_override = bool(override)
+            ambient = self._ambient_active() if not self.dry_run else False
+            ambient_running = (
+                self._ambient_running() if not self.dry_run else False
             )
+            if not override and ambient:
+                # The screen mimic owns the keyboard; do not even render the
+                # battery bar, so a notification or a hot end can take over
+                # immediately when it arrives. Drop our lease as well, so
+                # ambient-keys can repaint without waiting out its TTL.
+                self._drop_lease()
+                self.stats.yielded += 1
+                self._yielded_write = True
+                # Show what is actually on the keyboard, not our last own
+                # frame, while the mimic owns it.
+                screen = read_zones(self.cfg.output.sysfs_path)
+                self._result = FrameResult(
+                    screen or self._result.zones, "", "ambient", "ambient"
+                )
+                next_tick = await self._pace(next_tick, period)
+                continue
+            priority = (
+                arbiter.PRIORITY_DASHBOARD_ALERT
+                if override
+                else arbiter.PRIORITY_DASHBOARD_IDLE
+            )
+            lease = self._take_lease(priority, override or "battery")
+            if not arbiter.granted(lease, arbiter.OWNER_DASHBOARD):
+                self.stats.yielded += 1
+                self._yielded_write = True
+                next_tick = await self._pace(next_tick, period)
+                continue
+            if override == "heat" and ambient_running:
+                # Keep the mimic on the two cool zones and paint only the hot
+                # end red; the base is what ambient-keys last wrote.
+                base = read_zones(self.cfg.output.sysfs_path)
+                if base is None:
+                    # Never paint the dashboard base over the screen mimic
+                    # just because the read failed for one frame.
+                    self._drop_lease()
+                    self.stats.yielded += 1
+                    next_tick = await self._pace(next_tick, period)
+                    continue
+                result = self.compositor.render(
+                    now, snapshot, base, ambient_heat=True
+                )
+            else:
+                weather_zones = None
+                if self._weather_idle and self._weather_value is not None:
+                    weather_zones = tint(self._weather_value, now)
+                result = self.compositor.render(
+                    now, snapshot, self.base, weather=weather_zones
+                )
             self._result = result
             self.stats.frames += 1
-            self._write(now, result)
-            next_tick += period
-            delay = next_tick - time.monotonic()
-            if delay > 0.0:
-                await asyncio.sleep(delay)
-            else:
-                next_tick = time.monotonic()
+            self._write(now, result, force=self._yielded_write)
+            self._yielded_write = False
+            next_tick = await self._pace(next_tick, period)
+
+    @staticmethod
+    async def _pace(next_tick: float, period: float) -> float:
+        next_tick += period
+        delay = next_tick - time.monotonic()
+        if delay > 0.0:
+            await asyncio.sleep(delay)
+        else:
+            next_tick = time.monotonic()
+        return next_tick
 
     async def _sensor_loop(self) -> None:
         while not self._stop.is_set():
@@ -547,11 +867,53 @@ class Dashboard:
             wifi_change = self._wifi_change(previous, snapshot)
             if wifi_change is not None:
                 self.submit(Action("wifi_change", wifi_change))
+            was_weather_idle = self._weather_idle
+            self._weather_idle = bool(
+                snapshot.battery_plugged is True
+                and snapshot.battery_percent is not None
+                and float(snapshot.battery_percent) >= 99.5
+                and self.cfg.weather.enabled
+            )
+            if (
+                full_charge_transition(previous, snapshot)
+                and time.monotonic() - self._last_full_wave > 60.0
+            ):
+                self._last_full_wave = time.monotonic()
+                self.submit(Action("charge_complete"))
+                self.log(
+                    "  charge    reached 100%; green ripple, then the "
+                    "weather idle colour"
+                )
+            if (
+                self._weather_idle
+                and not was_weather_idle
+                and self._weather_value is not None
+                and self._weather_value.kind == "thunder"
+            ):
+                # Entering the weather idle during a thunderstorm gets the
+                # flash too. Submitted after the charge ripple: the manager
+                # drops a lower-priority animation it preempts, but queues
+                # one behind a higher-priority current animation.
+                self.manager.submit(
+                    WeatherFlash(), time.monotonic(), key="weather", gap=5.0
+                )
             low = snapshot.is_battery_low(self.cfg.status.battery_low)
             if low and not self._battery_logged:
                 self._battery_logged = True
+                message = self.manager.submit(
+                    AlertWave(
+                        duration=2.7,
+                        name="battery:low",
+                        group="notification",
+                        priority=52,
+                    ),
+                    time.monotonic(),
+                    key="battery:low",
+                    gap=60.0,
+                )
                 self.log(
-                    "  battery   below 10% on battery; the keyboard breathes blue"
+                    f"  battery   below 10% on battery; wave, then the blue "
+                    f"breath · {message}"
                 )
             elif not low:
                 self._battery_logged = False
@@ -561,17 +923,9 @@ class Dashboard:
                 self.log("  water     reminder is due; yellow then red wave")
             elif not self.water.due():
                 self._water_due_sent = False
-            if not self.dry_run:
-                competitor = competing_ambient_keys()
-                if competitor:
-                    if not self._competing_logged:
-                        self._competing_logged = True
-                        self.log(
-                            f"  output    ambient-keys appeared ({competitor}); "
-                            "stopping so two writers do not blink the keyboard"
-                        )
-                    self._stop.set()
-                    return
+            # Keep the fallback process check fresh but never stop for
+            # ambient-keys: its lease and the shared keyboard hand off to it.
+            self._ambient_process = competing_ambient_keys()
             await asyncio.sleep(1.0)
 
     async def _stop_after(self, seconds: float) -> None:
@@ -610,7 +964,14 @@ class Dashboard:
             f"  status    left cpu-hot · gpu-hot right · "
             f"{self.cfg.dashboard.fps:g} fps"
         )
-        self.say("  mode      battery bar only · Wi-Fi is a connection wave")
+        self.say(
+            "  mode      idle layer · battery bar or weather · "
+            "ambient-keys resumes"
+        )
+        if self.cfg.weather.enabled:
+            self.say("  weather   Open-Meteo · idle tint after a full charge")
+        if self.cfg.watch.enabled:
+            self.say("  watch     journal · sudo alerts and Howdy face results")
         if self.server.url:
             self.say(f"  control   {self.server.url}ui · status and waves")
         else:
@@ -648,7 +1009,7 @@ class Dashboard:
         stats = self.stats
         self.say(
             f"  stopped   {stats.frames} frames · {stats.writes} writes · "
-            f"{stats.events} events"
+            f"{stats.events} events · {stats.yielded} yielded"
         )
         if stats.errors:
             self.say(f"  errors    {stats.errors} (see the log above)")
@@ -660,17 +1021,17 @@ class Dashboard:
         lease: OutputLease | None = None
         try:
             if not self.dry_run:
-                competitor = competing_ambient_keys()
-                if competitor:
-                    raise OutputBusy(
-                        "ambient-keys is also running ("
-                        f"{competitor}); stop it first, because two writers "
-                        "produce continuous blinking"
-                    )
+                # One dashboard per keyboard. ambient-keys is not a conflict:
+                # the lease decides which of the two writes each frame.
                 lease = OutputLease().acquire()
             self.output.open()
             self.hub.start()
             self.notifications.start()
+            self.weather.start()
+            if self.weather.weather is not None:
+                self._weather_value = self.weather.weather
+                self._last_weather_kind = self.weather.weather.kind
+            self.journal.start()
             await self.server.start()
             self._banner()
             self._install_signals()
@@ -697,12 +1058,15 @@ class Dashboard:
                 await asyncio.gather(*tasks, return_exceptions=True)
                 self._remove_signals()
         finally:
+            self.journal.stop()
+            self.weather.stop()
             self.notifications.stop()
             self.hub.stop()
             await self.server.stop()
             self.output.close()
             if lease is not None:
                 lease.release()
+            self._drop_lease()
             self._summary()
         return 0
 
