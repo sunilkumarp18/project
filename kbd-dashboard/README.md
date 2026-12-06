@@ -222,16 +222,20 @@ has no `preexec`, so the block uses a `DEBUG` trap to mark a command's
 start and `PROMPT_COMMAND` to measure it; zsh uses its `preexec`/`precmd`
 hooks. The block is prepended to `PROMPT_COMMAND`, before any existing
 prompt hook, so it reads the command's `$?` rather than another hook's
-status. The mark ignores `__kbd_dashboard_done` itself; otherwise the prompt
-hook would reset the start time to now and every command would look instant.
-A command that took at least `events.slow_seconds` (10 s by default, baked
-into the installed block) is sent as `event command_finished <status>
-<seconds>`. The raw exit status is still sent, and every long command draws
-the same yellow wave followed by red; the status is no longer colour-coded.
+status. It is also appended after the existing hooks as a reset, so the
+`DEBUG` trap starts timing at your command, not at the prompt hook; time
+spent at the prompt is not counted. The mark ignores `__kbd_dashboard_done`
+and the reset themselves; otherwise a prompt hook would set the start time
+and every command would look instant. A command that took at least
+`events.slow_seconds` (10 s by default, baked into the installed block) is
+sent as `event command_finished <status> <seconds>`. The raw exit status is
+still sent, and every long command draws the same yellow wave followed by
+red; the status is no longer colour-coded.
 
 The hook uses `nc -U` when it exists and the launcher otherwise; it runs in
-the background, so your prompt never waits. Open a new shell after
-installing. If another program already owns a `DEBUG` trap, the hook does
+the background in a subshell, so your prompt never waits and bash does not
+print a `Done` notice for it. Open a new shell, or `source ~/.bashrc`,
+after installing; the block upgrades an older install in place. If another program already owns a `DEBUG` trap, the hook does
 not steal it: long-command feedback is simply skipped in that shell rather
 than breaking the other tool. Re-run `install-hooks --apply` after changing
 `events.slow_seconds`, because the threshold is written into the block.
@@ -471,3 +475,5 @@ disabled when this project was fixed; re-enable it only after stopping
   cooperative programs on the machine.
 * One machine, one user service; `doctor` is the source of truth for what
   is actually available.
+
+Test

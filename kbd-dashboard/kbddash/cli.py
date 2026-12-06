@@ -446,7 +446,7 @@ def cmd_hooks(args, cfg: Config) -> int:
         if not ok:
             failed = True
     if not failed:
-        _out("  open a new shell; commands over "
+        _out("  open a new shell, or source ~/.bashrc; commands over "
              f"{slow}s now report to the dashboard")
         _out("  bash notes: if another program owns the DEBUG trap, long-command "
              "feedback is skipped rather than stealing it")
