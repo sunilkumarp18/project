@@ -9,6 +9,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+from . import arbiter
 from .color import Analyzer, ColorConfig, Smoother, hex_to_rgb, rgb_to_hex
 from .control import Control
 from .config import Config
@@ -477,6 +478,56 @@ def run(cfg: Config, out=print) -> int:
         "path=42" in command and not any(part.startswith("target-object") for part in command),
         " ".join(command[:7]),
     )
+
+    import os
+
+    with tempfile.TemporaryDirectory() as folder:
+        previous_runtime = os.environ.get("XDG_RUNTIME_DIR")
+        os.environ["XDG_RUNTIME_DIR"] = folder
+        try:
+            levels = Control(
+                levels=(60, 80, 100),
+                path=Path(folder) / "lease-control.json",
+                level=80,
+            )
+            lease_sink = _IdleSink()
+            lease_engine = Engine(
+                _IdleSource(), lease_sink, Config(), control=levels
+            )
+            lease_engine._sync_idle(100.0)
+            baseline = len(lease_sink.writes)
+            check(
+                "ambient-keys paints its idle colour with a free keyboard",
+                baseline == 1 and lease_sink.writes[0][0][0] == IDLE_ZONE,
+                str(lease_sink.writes[:1]),
+            )
+            arbiter.claim(
+                arbiter.OWNER_DASHBOARD,
+                arbiter.PRIORITY_DASHBOARD_ALERT,
+                "notification",
+                ttl=10.0,
+                now=100.0,
+            )
+            lease_engine._sync_idle(100.1)
+            check(
+                "ambient-keys yields to a dashboard alert",
+                len(lease_sink.writes) == baseline,
+                str(lease_sink.writes),
+            )
+            arbiter.release(arbiter.OWNER_DASHBOARD)
+            lease_engine._sync_idle(100.2)
+            check(
+                "ambient-keys repaints as soon as the dashboard hands back",
+                len(lease_sink.writes) == baseline + 1
+                and lease_sink.writes[-1][2] is True,
+                str(lease_sink.writes[-1]),
+            )
+        finally:
+            arbiter.release(arbiter.OWNER_AMBIENT)
+            if previous_runtime is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = previous_runtime
 
     out("")
     if failures:

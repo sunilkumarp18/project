@@ -138,6 +138,19 @@ If the screen has not changed yet (the compositor only sends frames on
 damage), the keyboard is lit in warm amber at the saved level so a fresh run
 is never dark; the first real frame replaces it.
 
+## Sharing the keyboard with kbd-dashboard
+
+`kbd-dashboard` writes the same `per_zone_mode` attribute. The two processes
+no longer exclude each other: whichever is writing refreshes a 0.6 s lease
+in `$XDG_RUNTIME_DIR/kbd-dashboard/keyboard.lease`, and the highest fresh
+priority owns the keyboard. This mimic holds priority 40 at idle. The
+dashboard claims 100 for a notification wave, fan or charger edge, low
+battery and a hot end, so those take precedence; when the alert ends the
+dashboard drops its lease and this service repaints the screen colour.
+`lightOn` and `lightOff` only start and stop this service. With it off, the
+dashboard's idle layer returns without a restart: the blue battery bar, or
+the weather tint after a full charge.
+
 ## One-time key setup
 
 The backlight key is a raw scancode the kernel does not know. The app ships the
