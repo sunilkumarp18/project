@@ -70,7 +70,8 @@ class Snapshot:
         """Strictly below the threshold while running on battery.
 
         Plugging the charger in stops the low-battery breathing at once,
-        even at 9%: the normal green charging bar takes its place.
+        even at 9%: the normal blue battery bar takes its place. Crossing below
+        the threshold sends one yellow/red wave before the breath.
         """
         return (
             self.battery_percent is not None

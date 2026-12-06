@@ -7,6 +7,7 @@ temporary directories, and the server checks use a fake sink.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import stat
 import subprocess
@@ -15,33 +16,49 @@ import time
 import types
 from pathlib import Path
 
+from . import arbiter
 from .animations import (
     AlertWave,
     AnimationManager,
     Chase,
+    DangerBlink,
     DirectionalWave,
     DoubleFlash,
+    FaceScan,
     Pulse,
+    Ripple,
     Sweep,
     VoicePulse,
     Wave,
+    WeatherFlash,
+    GREEN,
+    RED,
+    WHITE,
     YELLOW,
     burst_envelope,
 )
 from .color import Fader, hex_to_rgb, mix, rgb_to_hex, temperature_color
 from .compositor import Compositor
-from .daemon import Dashboard, Stats, _battery_status
+from .daemon import Dashboard, Stats, _battery_status, full_charge_transition
 from .config import (
     Config,
     ConfigError,
     TypingConfig,
     WaterConfig,
+    WeatherConfig,
     load,
 )
 from .hooks import apply as apply_hook
 from .hooks import bash_block, remove as remove_hook, zsh_block
 from .notifications import parse_block
-from .output import AcerOutput, OutputConfig, OutputError, OutputLease, encode_zones
+from .output import (
+    AcerOutput,
+    OutputConfig,
+    OutputError,
+    OutputLease,
+    encode_zones,
+    read_zones,
+)
 from .protocol import (
     Action,
     ProtocolError,
@@ -60,6 +77,17 @@ from .sensors import (
 )
 from .state import WaterTracker
 from .voicelog import parse_line as parse_voice_line
+from .watcher import parse_line as parse_journal_line
+from .weather import (
+    Weather,
+    WeatherWatcher,
+    base_color,
+    flicker,
+    kind_for,
+    parse_current,
+    parse_location,
+    tint,
+)
 
 
 def run(cfg: Config, out=print) -> int:
@@ -283,6 +311,28 @@ def run(cfg: Config, out=print) -> int:
         "control characters are removed from an app",
         parse_line("event notification \x01bad\x02").args[0] == "bad",
     )
+    action = parse_line("event danger rm -rf /tmp/x")
+    check("danger keeps its reason",
+          action.event == "danger" and action.args == ("rm -rf /tmp/x",))
+    action = parse_line("event face scanning")
+    check("face scanning is part of the protocol",
+          action.event == "face" and action.args == ("scanning",))
+    action = parse_line("event facelock success")
+    check("facelock is an alias for face",
+          action.event == "face" and action.args == ("success",))
+    action = parse_line("event charge_complete")
+    check("a complete charge has its own event", action.event == "charge_complete")
+    for line in (
+        "event face dancing",
+        "event face success extra",
+        "event charge_complete now",
+    ):
+        try:
+            parse_line(line)
+            raised = False
+        except ProtocolError:
+            raised = True
+        check(f"malformed face/charge line is refused: {line!r}", raised)
 
     section("animations")
     sweep = Sweep(duration=1.0)
@@ -466,8 +516,8 @@ def run(cfg: Config, out=print) -> int:
           str(quarter.zones))
 
     charging = composed(Snapshot(battery_percent=55.0, battery_plugged=True))
-    check("charging is green and shows its percentage",
-          charging.zones[0][1] > charging.zones[0][2]
+    check("charging shows the same blue bar",
+          charging.zones[0][2] > charging.zones[0][1]
           and charging.zones[1] != base[1]
           and charging.zones[2] != base[2]
           and charging.zones[3] == base[3],
@@ -510,16 +560,16 @@ def run(cfg: Config, out=print) -> int:
         swings.append(frame.zones[0][2])
     for step in range(200):
         settled = switcher.render(1.0 + (80 + step) / 30.0, on_charging, base)
-    check("plugging in stops the breath and the green bar settles",
+    check("plugging in stops the breath and the blue bar settles",
           max(swings) - min(swings) > 120
-          and settled.zones[0] == (46, 204, 113)
+          and settled.zones[0] == (42, 142, 255)
           and settled.alert == "charging",
           f"{min(swings)}..{max(swings)} {settled.zones[0]}")
     low_charging = composed(
         Snapshot(battery_percent=5.0, battery_plugged=True)
     )
-    check("below 10% while charging stops the breath for the green bar",
-          low_charging.zones[0][1] > low_charging.zones[0][2]
+    check("below 10% while charging stops the breath for the blue bar",
+          low_charging.zones[0][2] > low_charging.zones[0][1]
           and low_charging.zones[1] == base[1]
           and low_charging.zones[2] == base[2]
           and low_charging.zones[3] == base[3]
@@ -655,6 +705,73 @@ def run(cfg: Config, out=print) -> int:
           and Wave().exclusive,
           str(crest_frame))
 
+    ripple = Ripple(duration=2.0)
+    ripple.begin(0.0)
+    middle = ripple.render(0.7)
+    ends = ripple.render(1.7)
+    check("the full-charge ripple starts in the middle",
+          middle[1][1] > middle[0][1] and middle[2][1] > middle[3][1],
+          str(middle))
+    check("the ripple reaches the ends and hides the layers",
+          ends[0][1] > 0.45 and ends[3][1] > 0.45 and Ripple.exclusive,
+          str(ends))
+    blink = DangerBlink()
+    blink.begin(0.0)
+    check("sudo/danger blinks the whole keyboard red",
+          all(pixel[0] == RED and pixel[1] > 0.5 for pixel in blink.render(0.25))
+          and DangerBlink.exclusive)
+    check("the danger blink is slow, about two seconds",
+          abs(blink.duration - 2.15) < 0.01,
+          f"{blink.duration:.2f}s")
+    check("the danger blink has a dark gap between bursts",
+          blink.render(0.60)[0][1] < 0.1,
+          str(blink.render(0.60)[0]))
+    check("the third danger burst is near the end",
+          blink.render(2.00)[0][0] == RED
+          and blink.render(2.00)[0][1] > 0.5,
+          str(blink.render(2.00)[0]))
+    face_failure = DangerBlink(
+        bursts=2, name="face:failure", group="face", priority=80
+    )
+    face_failure.begin(0.0)
+    check("face failure keeps two full red bursts",
+          abs(face_failure.duration - 1.30) < 0.01
+          and face_failure.render(1.05)[0][0] == RED
+          and face_failure.render(1.05)[0][1] > 0.5
+          and not face_failure.finished(1.29)
+          and face_failure.finished(1.30),
+          f"{face_failure.duration:.2f}s {face_failure.render(1.05)[0]}")
+    face_chase = FaceScan()
+    face_chase.begin(0.0)
+    check("the face scan is an exclusive white chase",
+          FaceScan.exclusive
+          and face_chase.color == WHITE
+          and any(color == WHITE and alpha > 0.1
+                  for color, alpha in face_chase.render(0.4)),
+          str(face_chase.render(0.4)))
+    thunder = WeatherFlash(duration=1.0)
+    thunder.begin(0.0)
+    check("a thunder warning flashes yellow then white",
+          thunder.render(0.15)[0][0] == YELLOW
+          and thunder.render(0.8)[0][0] == WHITE,
+          f"{thunder.render(0.15)[0]} {thunder.render(0.8)[0]}")
+    check("the thunder flash waits for the full-charge ripple",
+          WeatherFlash().priority < Ripple().priority,
+          f"{WeatherFlash().priority} < {Ripple().priority}")
+    queued = AnimationManager()
+    queued.submit(Ripple(duration=1.0), 0.0)
+    queued.submit(WeatherFlash(duration=1.0), 0.0)
+    check("a thunder flash queues behind the charge ripple",
+          queued.current is not None
+          and queued.current.name.startswith("charge")
+          and queued.queue_len == 1,
+          f"{queued.active} queued {queued.queue_len}")
+    queued.update(1.05)
+    check("the queued flash plays after the ripple",
+          queued.current is not None
+          and queued.current.name == "weather:thunder",
+          queued.active)
+
     wifi = object.__new__(Dashboard)
     check("a new Wi-Fi association reports connected",
           wifi._wifi_change(
@@ -679,6 +796,12 @@ def run(cfg: Config, out=print) -> int:
           and hot_both.zones[1] == base[1]
           and hot_both.zones[2] == base[2]
           and hot_both.alert == "cpu and gpu hot", str(hot_both.zones))
+    hot_green = Compositor(modes, AnimationManager()).render(
+        1.0, Snapshot(cpu_temp=95.0), [(46, 204, 113)] * 4
+    )
+    check("a hot end is still red over a bright green bar",
+          hot_green.zones[0][0] > 190 and hot_green.zones[0][1] < 110,
+          str(hot_green.zones[0]))
 
     resume = Snapshot(battery_percent=50.0, battery_plugged=False, at=1.0)
     resume_manager = AnimationManager()
@@ -758,6 +881,334 @@ def run(cfg: Config, out=print) -> int:
     result = event_comp.render(10.5, Snapshot(at=10.5), base)
     check("a success sweep is visible over the layers",
           any(zone[1] > 100 for zone in result.zones), str(result.zones))
+
+    section("ambient precedence")
+    default_base = hex_to_rgb(Config().color.base)
+    check("the ambient-off default base is blue",
+          default_base[2] > default_base[0]
+          and default_base[2] > default_base[1],
+          str(default_base))
+    with tempfile.NamedTemporaryFile(
+        "w", suffix="per_zone_mode", delete=False
+    ) as handle:
+        handle.write("56ca70,2ecc71,2ecc71,2ecc71,100\n")
+        zone_path = handle.name
+    try:
+        check("the zone reader parses ambient-keys' frame",
+              read_zones(zone_path) == [
+                  (0x56, 0xCA, 0x70),
+                  (0x2E, 0xCC, 0x71),
+                  (0x2E, 0xCC, 0x71),
+                  (0x2E, 0xCC, 0x71),
+              ],
+              str(read_zones(zone_path)))
+    finally:
+        os.unlink(zone_path)
+    board = object.__new__(Dashboard)
+    board.cfg = Config()
+    board.manager = AnimationManager()
+    check("idle does not override ambient-keys",
+          board._override_reason(
+              Snapshot(battery_percent=55.0, battery_plugged=False)
+          ) == "")
+    check("low battery overrides ambient-keys",
+          board._override_reason(
+              Snapshot(battery_percent=9.0, battery_plugged=False)
+          ) == "low battery")
+    check("a hot end overrides ambient-keys",
+          board._override_reason(Snapshot(cpu_temp=90.0)) == "heat")
+    board.manager.submit(Sweep(duration=1.0), 0.0)
+    check("a wave overrides ambient-keys",
+          board._override_reason(Snapshot()) == "animation")
+    check("a full charge is a one-time transition",
+          full_charge_transition(
+              Snapshot(battery_percent=99.0, battery_plugged=True),
+              Snapshot(battery_percent=100.0, battery_plugged=True),
+          ))
+    check("an already full battery does not repeat it",
+          not full_charge_transition(
+              Snapshot(battery_percent=100.0, battery_plugged=True),
+              Snapshot(battery_percent=100.0, battery_plugged=True),
+          ))
+    check("a daemon starting full does not celebrate",
+          not full_charge_transition(
+              Snapshot(), Snapshot(battery_percent=100.0, battery_plugged=True)
+          ))
+    check("unplugged full does not celebrate",
+          not full_charge_transition(
+              Snapshot(battery_percent=99.0, battery_plugged=False),
+              Snapshot(battery_percent=100.0, battery_plugged=False),
+          ))
+    weather_frame = Compositor(modes, AnimationManager()).render(
+        1.0,
+        Snapshot(battery_percent=100.0, battery_plugged=True),
+        [(0, 0, 0)] * 4,
+        weather=[(20, 60, 150)] * 4,
+    )
+    check("the weather idle replaces the battery bar",
+          weather_frame.mode == "weather"
+          and weather_frame.alert == "weather idle"
+          and weather_frame.zones == [(20, 60, 150)] * 4,
+          str(weather_frame))
+    mimic = Compositor(modes, AnimationManager()).render(
+        1.0,
+        Snapshot(cpu_temp=90.0),
+        [(10, 20, 30)] * 4,
+        ambient_heat=True,
+    )
+    check("ambient heat keeps the cool zones and paints the hot end red",
+          mimic.mode == "ambient"
+          and mimic.zones[1] == (10, 20, 30)
+          and mimic.zones[2] == (10, 20, 30)
+          and mimic.zones[0][0] > 190
+          and mimic.zones[0][1] < 100,
+          str(mimic.zones))
+
+    section("keyboard lease")
+    with tempfile.TemporaryDirectory() as folder:
+        previous_runtime = os.environ.get("XDG_RUNTIME_DIR")
+        os.environ["XDG_RUNTIME_DIR"] = folder
+        try:
+            screen = arbiter.claim(
+                arbiter.OWNER_AMBIENT,
+                arbiter.PRIORITY_AMBIENT,
+                "screen",
+                ttl=10.0,
+                now=100.0,
+            )
+            idle = arbiter.claim(
+                arbiter.OWNER_DASHBOARD,
+                arbiter.PRIORITY_DASHBOARD_IDLE,
+                "battery",
+                ttl=10.0,
+                now=100.1,
+            )
+            check("ambient-keys keeps the idle battery bar out",
+                  idle.owner == arbiter.OWNER_AMBIENT, idle.owner)
+            check("the ambient lease is recorded", screen.owner == "ambient-keys")
+            alert = arbiter.claim(
+                arbiter.OWNER_DASHBOARD,
+                arbiter.PRIORITY_DASHBOARD_ALERT,
+                "notification",
+                ttl=10.0,
+                now=100.2,
+            )
+            check("a notification preempts the screen mimic",
+                  alert.owner == arbiter.OWNER_DASHBOARD, alert.owner)
+            refused = arbiter.claim(
+                arbiter.OWNER_AMBIENT,
+                arbiter.PRIORITY_AMBIENT,
+                "screen",
+                ttl=10.0,
+                now=100.3,
+            )
+            check("ambient-keys cannot write during the wave",
+                  refused.owner == arbiter.OWNER_DASHBOARD, refused.owner)
+            check("a stale lease frees the keyboard",
+                  arbiter.holder(now=200.0) is None)
+            again = arbiter.claim(
+                arbiter.OWNER_AMBIENT,
+                arbiter.PRIORITY_AMBIENT,
+                "screen",
+                ttl=10.0,
+                now=200.0,
+            )
+            check("ambient-keys takes the keyboard back",
+                  again.owner == arbiter.OWNER_AMBIENT)
+            check("releasing frees the keyboard",
+                  arbiter.release(arbiter.OWNER_AMBIENT)
+                  and arbiter.holder(now=200.0) is None)
+            real = time.monotonic()
+            arbiter.claim(
+                arbiter.OWNER_AMBIENT,
+                arbiter.PRIORITY_AMBIENT,
+                "screen",
+                ttl=10.0,
+                now=real,
+            )
+            board = object.__new__(Dashboard)
+            board._ambient_process = ""
+            check("a fresh screen lease counts as ambient",
+                  board._ambient_active())
+            arbiter.claim(
+                arbiter.OWNER_AMBIENT,
+                arbiter.PRIORITY_AMBIENT_OFF,
+                "off",
+                ttl=10.0,
+                now=real + 0.1,
+            )
+            check("a switched-off ambient leaves the bar alone",
+                  not board._ambient_active())
+            arbiter.release(arbiter.OWNER_AMBIENT)
+            arbiter.claim(
+                arbiter.OWNER_DASHBOARD,
+                arbiter.PRIORITY_DASHBOARD_IDLE,
+                "battery",
+                ttl=10.0,
+                now=real + 0.2,
+            )
+            board._ambient_process = (
+                "python3 /home/sunil/necro/ambient-keys/ambient-keys run --web"
+            )
+            check("a fresh dashboard lease beats the process scan",
+                  not board._ambient_active())
+            arbiter.release(arbiter.OWNER_DASHBOARD)
+            check("with no lease the process scan counts as ambient",
+                  board._ambient_active())
+            board._ambient_process = ""
+            dry = object.__new__(Dashboard)
+            dry.dry_run = True
+            dry_lease = dry._take_lease(
+                arbiter.PRIORITY_DASHBOARD_IDLE, "dry"
+            )
+            check("a dry run leases locally and writes no shared lease",
+                  arbiter.granted(dry_lease, arbiter.OWNER_DASHBOARD)
+                  and arbiter.holder() is None)
+            dry._drop_lease()
+            check("a dry run never drops the live lease",
+                  arbiter.holder() is None)
+            os.environ["XDG_RUNTIME_DIR"] = "/proc/1"
+            try:
+                failed = arbiter.claim(
+                    arbiter.OWNER_DASHBOARD,
+                    arbiter.PRIORITY_DASHBOARD_IDLE,
+                    "test",
+                    ttl=1.0,
+                )
+                check("an unwritable runtime directory fails open",
+                      arbiter.granted(failed, arbiter.OWNER_DASHBOARD))
+            finally:
+                os.environ["XDG_RUNTIME_DIR"] = folder
+            sibling = (
+                Path(__file__).resolve().parents[2]
+                / "ambient-keys"
+                / "ambientkeys"
+                / "arbiter.py"
+            )
+            if sibling.exists():
+                import importlib.util
+
+                spec = importlib.util.spec_from_file_location(
+                    "ambient_arbiter_copy", sibling
+                )
+                module = importlib.util.module_from_spec(spec)
+                assert spec.loader is not None
+                import sys
+
+                sys.modules[spec.name] = module
+                spec.loader.exec_module(module)
+                names = (
+                    "TTL",
+                    "PRIORITY_AMBIENT",
+                    "PRIORITY_DASHBOARD_IDLE",
+                    "PRIORITY_DASHBOARD_ALERT",
+                    "PRIORITY_AMBIENT_OFF",
+                    "OWNER_DASHBOARD",
+                    "OWNER_AMBIENT",
+                )
+                check("the ambient-keys lease copy has the same contract",
+                      all(
+                          getattr(module, name) == getattr(arbiter, name)
+                          for name in names
+                      ))
+        finally:
+            if previous_runtime is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = previous_runtime
+
+    section("weather idle")
+    payload = {
+        "current": {
+            "temperature_2m": 2.0,
+            "weather_code": 3,
+            "is_day": 1,
+            "precipitation": 0.0,
+            "wind_speed_10m": 5.0,
+        }
+    }
+    weather = parse_current(payload, 50.9, 8.0, "Siegen", now=1.0)
+    check("Open-Meteo's current block parses",
+          weather.temperature == 2.0 and weather.kind == "clouds",
+          str(weather.facts()))
+    cold = base_color(Weather(temperature=0.0, code=0))
+    warm = base_color(Weather(temperature=28.0, code=0))
+    check("cold weather is blue and warm weather is orange",
+          cold[2] > cold[0] and warm[0] > warm[2], f"{cold} {warm}")
+    rain = Weather(temperature=10.0, code=61)
+    values = [tint(rain, second)[0][1] for second in (0.0, 1.2, 2.4, 3.6)]
+    check("rain flickers slowly", max(values) - min(values) > 10, str(values))
+    check("the WMO codes map to rain, snow and thunder",
+          kind_for(61) == "rain"
+          and kind_for(71) == "snow"
+          and kind_for(95) == "thunder")
+    check("a weather flicker stays in range",
+          0.0 < flicker(rain, 1.0) <= 1.0)
+    from .system import _ambient_run
+
+    check("the ambient process scan matches the real engine only",
+          _ambient_run(["python3", "/home/sunil/necro/ambient-keys/ambient-keys", "run", "--web"])
+          and _ambient_run(["/usr/bin/ambient-keys", "run"])
+          and _ambient_run(["python3", "-m", "ambientkeys", "run"])
+          and not _ambient_run(["python3", "./ambient-keys", "selftest"])
+          and not _ambient_run(["vim", "ambient-keys", "run"])
+          and not _ambient_run(["systemctl", "--user", "start", "ambient-keys"]))
+    check("geolocation parses both services",
+          parse_location({"latitude": "50.9", "longitude": "8.0", "city": "Siegen"})
+          == (50.9, 8.0, "Siegen")
+          and parse_location({"lat": 50.9, "lon": 8.0})[0] == 50.9)
+    try:
+        parse_current({"current": {"temperature_2m": "warm"}}, 0, 0)
+        raised = False
+    except ValueError:
+        raised = True
+    check("a malformed weather payload is refused", raised)
+    with tempfile.TemporaryDirectory() as folder:
+        previous_state = os.environ.get("XDG_STATE_HOME")
+        os.environ["XDG_STATE_HOME"] = folder
+        try:
+            cache = WeatherWatcher(WeatherConfig())
+            cache.weather = Weather(
+                temperature=3.0, code=3, place="Siegen"
+            )
+            cache._save_location(50.9, 8.0, "Siegen")
+            cache.save()
+            stored = json.loads(
+                (Path(folder) / "kbd-dashboard" / "weather.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            check("the weather cache keeps the geolocation",
+                  stored.get("location", {}).get("place") == "Siegen"
+                  and stored.get("weather", {}).get("temperature") == 3.0,
+                  str(stored))
+            restarted = WeatherWatcher(WeatherConfig())
+            restarted.load()
+            check("the weather cache reloads",
+                  restarted.weather is not None
+                  and restarted.weather.code == 3)
+        finally:
+            if previous_state is None:
+                os.environ.pop("XDG_STATE_HOME", None)
+            else:
+                os.environ["XDG_STATE_HOME"] = previous_state
+
+    section("journal watch")
+    check("a Howdy approval is a face success",
+          parse_journal_line(
+              "pam_howdy(gdm-password:auth): Login approved"
+          ) == ("face", "success"))
+    check("a Howdy timeout is a face failure",
+          parse_journal_line(
+              "pam_howdy(sudo:auth): Failure, timeout reached"
+          ) == ("face", "failure"))
+    check("a sudo execution line is a danger",
+          parse_journal_line(
+              "sunil: Executing command [USER=root] [TTY=/dev/pts/0] "
+              "[COMMAND=/usr/bin/apt update]"
+          ) == ("danger", "/usr/bin/apt update"))
+    check("unrelated journal output is ignored",
+          parse_journal_line("wpa_supplicant: CTRL-EVENT-BEACON-LOSS") is None)
 
     section("notification parser")
     sample = [
@@ -847,7 +1298,11 @@ def run(cfg: Config, out=print) -> int:
         check("the hook upgrades an older install",
               'PROMPT_COMMAND="${PROMPT_COMMAND}; __kbd_dashboard_ready"' in text)
         check("the send does not join the job table",
-              "( printf 'event command_finished" in text)
+              "( printf '%s\\n'" in text)
+        check("the hook guards sudo and recursive rm",
+              "__kbd_dashboard_guard" in text
+              and "event danger" in text
+              and "rmdir" in text)
         check("the hook runs before an existing prompt command",
               '"__kbd_dashboard_done; ${PROMPT_COMMAND}; __kbd_dashboard_ready"' in text
               or "(__kbd_dashboard_done" in text)
@@ -943,6 +1398,54 @@ def run(cfg: Config, out=print) -> int:
                 "the migration upgrades a running shell",
                 [line.split()[0] for line in older_lines] == ["0"],
                 repr((older_lines, shell.stderr[-80:])),
+            )
+            danger_rc = hook_folder / "danger-rc"
+            danger_events = hook_folder / "danger-events"
+            danger_rc.write_text(
+                "PS1='TEST> '\n"
+                + bash_block("/tmp/kd.sock", "/tmp/kbd-dashboard", 10)
+                + f"\n__kbd_dashboard_send_line() {{ echo \"$*\" >> {danger_events}; }}\n"
+                + "rm() { :; }\nrmdir() { :; }\n"
+                + "sudo() { :; }\n",
+                encoding="utf-8",
+            )
+            shell = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-i"],
+                input=(
+                    f"source {danger_rc}\n"
+                    "echo sudo\n"
+                    "grep sudo /etc/hosts\n"
+                    "rm -rf /tmp/kbd-danger-test\n"
+                    "rm -d /tmp/kbd-danger-test\n"
+                    "rm file.txt\n"
+                    "rmdir /tmp/kbd-danger-test\n"
+                    "sudo true\n"
+                    "true | sudo true\n"
+                    "__kbd_dashboard_guard '/usr/bin/sudo true'\n"
+                    "__kbd_dashboard_guard '/bin/rm -rf /tmp/x'\n"
+                    "exit\n"
+                ),
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            danger_lines = (
+                danger_events.read_text(encoding="utf-8").splitlines()
+                if danger_events.exists()
+                else []
+            )
+            check(
+                "the guard blinks for sudo, rm -r and rmdir only",
+                danger_lines == [
+                    "event danger rm",
+                    "event danger rm",
+                    "event danger rmdir",
+                    "event danger sudo",
+                    "event danger sudo",
+                    "event danger sudo",
+                    "event danger rm",
+                ],
+                repr((danger_lines, shell.stderr[-120:])),
             )
         check("removing the hook works", remove_hook(rc))
         text = rc.read_text(encoding="utf-8")

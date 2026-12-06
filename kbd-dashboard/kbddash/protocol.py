@@ -48,6 +48,12 @@ EVENT_ALIASES = {
     "wifi_connected": "wifi_change",
     "wifi_disconnected": "wifi_change",
     "wifi": "wifi_change",
+    "danger": "danger",
+    "sudo": "danger",
+    "face": "face",
+    "facelock": "face",
+    "charge_complete": "charge_complete",
+    "charge_full": "charge_complete",
     "water_due": "water_due",
     "water_drank": "water_drank",
     "water_drunk": "water_drank",
@@ -58,6 +64,7 @@ EVENT_ALIASES = {
 SUCCESS_WORDS = {"success", "ok", "pass", "passed", "done", "0"}
 FAILURE_WORDS = {"failure", "fail", "failed", "error", "1"}
 VOICE_STATES = {"listening", "thinking", "speaking", "idle", "stop"}
+FACE_STATES = {"scanning", "success", "failure", "idle"}
 
 
 class ProtocolError(ValueError):
@@ -157,6 +164,25 @@ def parse_line(line: str) -> Action:
             state = words.pop(0).lower()
         ssid = " ".join(word for word in words if word)[:MAX_APP]
         return Action(event, (state, ssid))
+
+    if event == "danger":
+        reason = clean(" ".join(parts[2:])) if len(parts) > 2 else "danger"
+        return Action(event, (reason or "danger",))
+
+    if event == "face":
+        state = parts[2].lower() if len(parts) > 2 else "scanning"
+        if state not in FACE_STATES:
+            raise ProtocolError(
+                "face needs scanning, success, failure or idle"
+            )
+        if len(parts) > 3:
+            raise ProtocolError("too many words after the face state")
+        return Action(event, (state,))
+
+    if event == "charge_complete":
+        if len(parts) > 2:
+            raise ProtocolError("charge_complete takes no arguments")
+        return Action(event, ())
 
     if event == "water_due":
         return Action(event, ())

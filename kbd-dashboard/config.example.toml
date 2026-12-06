@@ -11,9 +11,10 @@ sysfs_path = ""
 restore = true
 
 [color]
-# Steady base colour. No screen capture is involved. The default is a very
-# dim warm glow; use #000000 for a dark keyboard.
-base = "#22170c"
+# Steady base colour. No screen capture is involved. The default is a dim
+# blue, so the ambient-off idle reads as a blue battery bar; use #000000
+# for a dark keyboard.
+base = "#0a2140"
 # Firmware brightness of the four zones, 0..100.
 brightness = 100
 # Time constants in seconds for brightening and darkening the base layers.
@@ -34,9 +35,9 @@ mode = "battery"
 # A hot CPU colours the left end red; a hot GPU colours the right end.
 cpu_hot = 85.0
 gpu_hot = 83.0
-# On battery, strictly below this percentage the whole keyboard breathes
-# bright blue. Plugging the charger in stops the breathing at once and the
-# green charging bar returns. At 10% or above: 25% lights one zone,
+# On battery, strictly below this percentage one yellow/red wave fires and
+# the whole keyboard then breathes bright blue. Plugging the charger in stops
+# the breathing at once and the blue battery bar returns. At 10% or above: 25% lights one zone,
 # 30–35% lights the second only partly, and 50% lights the first two fully.
 battery_low = 10.0
 
@@ -81,6 +82,28 @@ half_life = 1.4
 # Maximum alpha of the warm glow (0..1).
 heat = 0.4
 color = "#ff8c28"
+
+[weather]
+# After a full charge, tint the idle colour with the current weather from
+# Open-Meteo (no API key). Cold is blue, warm is orange, rain flickers and
+# a thunderstorm flashes yellow/white.
+enabled = true
+# Set both coordinates to skip keyless IP geolocation; 0/0 means look it up.
+latitude = 0.0
+longitude = 0.0
+# How often Open-Meteo is asked for a new reading, in seconds.
+refresh_seconds = 900.0
+# Network timeout for weather and geolocation requests, in seconds.
+timeout = 4.0
+
+[watch]
+# Follow the journal for sudo warnings and Howdy face results. Needs no root
+# when the user is in the adm group; the shell hook still covers typed sudo.
+enabled = true
+sudo = true
+face = true
+# How long the white scanning chase runs without a result.
+face_timeout = 12.0
 
 [dashboard]
 # Composite frames per second; the hardware writes are capped separately.

@@ -49,8 +49,9 @@ class OutputConfig:
 @dataclass
 class ColorConfig:
     #: Steady base colour for all four zones. No screen capture is involved.
-    #: The default is a very dim warm glow; use #000000 for a dark keyboard.
-    base: str = "#22170c"
+    #: The default is a dim blue, so the ambient-off idle reads as a blue
+    #: battery bar; use #000000 for a dark keyboard.
+    base: str = "#0a2140"
     #: Firmware brightness of the four zones, 0..100.
     brightness: int = 100
     #: Time constants, in seconds, for brightening and darkening.
@@ -73,9 +74,9 @@ class StatusConfig:
     #: A hot CPU colours the left zone red; a hot GPU colours the right.
     cpu_hot: float = 85.0
     gpu_hot: float = 83.0
-    #: On battery, strictly below this percentage the whole keyboard breathes
-    #: bright blue; plugging in stops the breathing and the green charging
-    #: bar returns. At 10% or above the normal battery bar is shown.
+    #: On battery, strictly below this percentage a yellow/red wave fires and
+    #: the whole keyboard breathes bright blue; plugging in stops the breathing
+    #: and the blue battery bar returns. At 10% or above the normal battery bar is shown.
     battery_low: float = 10.0
 
 
@@ -128,6 +129,29 @@ class TypingConfig:
 
 
 @dataclass
+class WeatherConfig:
+    #: Tint the idle colour with the current weather after a full charge.
+    enabled: bool = True
+    #: Set both to a coordinate to skip IP geolocation; 0/0 means look it up.
+    latitude: float = 0.0
+    longitude: float = 0.0
+    #: How often Open-Meteo is asked for a new reading.
+    refresh_seconds: float = 900.0
+    #: Network timeout for the weather and geolocation requests.
+    timeout: float = 4.0
+
+
+@dataclass
+class WatchConfig:
+    #: Read the journal for sudo commands and Howdy face results.
+    enabled: bool = True
+    sudo: bool = True
+    face: bool = True
+    #: How long the white scanning chase runs without a result.
+    face_timeout: float = 12.0
+
+
+@dataclass
 class DashboardConfig:
     fps: float = 30.0
     #: The event socket the shell hook and nc use.
@@ -146,6 +170,8 @@ class Config:
     water: WaterConfig = field(default_factory=WaterConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     typing: TypingConfig = field(default_factory=TypingConfig)
+    weather: WeatherConfig = field(default_factory=WeatherConfig)
+    watch: WatchConfig = field(default_factory=WatchConfig)
     dashboard: DashboardConfig = field(default_factory=DashboardConfig)
     #: Path this configuration was loaded from, for doctor.
     path: Path | None = None
@@ -201,6 +227,23 @@ class Config:
             hex_to_rgb(self.typing.color)
         except ValueError as exc:
             raise ConfigError(f"typing.color: {exc}") from exc
+        latitude = float(self.weather.latitude)
+        longitude = float(self.weather.longitude)
+        if not -90.0 <= latitude <= 90.0:
+            raise ConfigError("weather.latitude must be -90..90")
+        if not -180.0 <= longitude <= 180.0:
+            raise ConfigError("weather.longitude must be -180..180")
+        if (latitude == 0.0) != (longitude == 0.0):
+            raise ConfigError(
+                "weather.latitude and weather.longitude must both be set, "
+                "or both 0 to look the location up by IP"
+            )
+        if not 60.0 <= float(self.weather.refresh_seconds) <= 86400.0:
+            raise ConfigError("weather.refresh_seconds must be 60..86400")
+        if not 1.0 <= float(self.weather.timeout) <= 30.0:
+            raise ConfigError("weather.timeout must be 1..30")
+        if not 3.0 <= float(self.watch.face_timeout) <= 120.0:
+            raise ConfigError("watch.face_timeout must be 3..120")
         if not 5.0 <= float(self.dashboard.fps) <= 60.0:
             raise ConfigError("dashboard.fps must be between 5 and 60")
         if not self.dashboard.socket or "\n" in self.dashboard.socket:
@@ -236,6 +279,8 @@ class Config:
         section("water", asdict(self.water))
         section("voice", asdict(self.voice))
         section("typing", asdict(self.typing))
+        section("weather", asdict(self.weather))
+        section("watch", asdict(self.watch))
         section("dashboard", asdict(self.dashboard))
         return "\n".join(lines).rstrip() + "\n"
 
@@ -302,6 +347,8 @@ def load(path: str | os.PathLike | None = None) -> Config:
         "water": cfg.water,
         "voice": cfg.voice,
         "typing": cfg.typing,
+        "weather": cfg.weather,
+        "watch": cfg.watch,
         "dashboard": cfg.dashboard,
     }
     for name, table in data.items():

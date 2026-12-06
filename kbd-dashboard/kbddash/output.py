@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from .color import RGB, rgb_to_hex
+from .color import RGB, hex_to_rgb, rgb_to_hex
 from .config import OutputConfig, state_home
 from . import sibling
 
@@ -116,6 +116,29 @@ def group_hint(path: Path) -> str:
         f"{path} belongs to group '{group}'. Add yourself to it once, then log "
         f"out and back in:\n    sudo usermod -aG {group} {user}"
     )
+
+
+def read_zones(override: str = "") -> list[RGB] | None:
+    """The four zone colours currently in the keyboard attribute.
+
+    Used while ambient-keys owns the mimic: only the hot ends are repainted,
+    so the rest of the keyboard keeps the last screen colour.
+    """
+    path = find_attribute(override)
+    if path is None:
+        return None
+    try:
+        text = path.read_text(encoding="ascii", errors="replace").strip()
+    except OSError:
+        return None
+    parts = [part.strip() for part in text.split(",")]
+    if len(parts) != 5:
+        return None
+    try:
+        zones = [hex_to_rgb(part) for part in parts[:4]]
+    except ValueError:
+        return None
+    return zones
 
 
 def encode_zones(zones: list[RGB], brightness: int) -> str:

@@ -20,6 +20,7 @@ Pixel = tuple[RGB, float]
 EMPTY: list[Pixel] = [((0, 0, 0), 0.0)] * 4
 
 GREEN = (46, 220, 112)
+CHARGE_GREEN = (60, 240, 130)
 YELLOW = (255, 205, 32)
 RED = (255, 63, 54)
 POWER_GREEN = (60, 240, 130)
@@ -197,6 +198,110 @@ class AlertWave(Animation):
         return pixels
 
 
+class Ripple(Animation):
+    """One slow green band from the centre to the edges.
+
+    Used when a charge completes at 100%: the two middle zones light first,
+    then the wave reaches the two ends and the keyboard settles into its new
+    idle colour.
+    """
+
+    exclusive = True
+
+    def __init__(
+        self,
+        color: RGB = CHARGE_GREEN,
+        duration: float = 2.4,
+        name: str = "charge:full",
+        group: str = "charge",
+        priority: int = 65,
+    ) -> None:
+        super().__init__(duration, color, name=name, group=group, priority=priority)
+
+    def render(self, now: float) -> list[Pixel]:
+        progress = clamp(self.elapsed(now) / self.duration)
+        front = 0.02 + 0.55 * progress
+        pixels: list[Pixel] = []
+        for index in range(4):
+            center = (index + 0.5) / 4.0
+            distance = abs(center - 0.5)
+            alpha = clamp((front - distance) / 0.16)
+            pixels.append((self.color, alpha * (0.95 - 0.25 * progress)))
+        return pixels
+
+
+class DangerBlink(Animation):
+    """Slow red bursts: sudo or a directory removal.
+
+    Three bursts by default; face failure uses two. The default duration is
+    the complete burst envelope. Callers should not pass a shorter explicit
+    duration, or the last burst will be clipped.
+    """
+
+    exclusive = True
+
+    def __init__(
+        self,
+        color: RGB = RED,
+        bursts: int = 3,
+        # Deliberately slow: a warning you can read, not a strobe. One burst
+        # is held for 0.45 s with a 0.40 s gap; the three take 2.15 s.
+        on: float = 0.45,
+        off: float = 0.40,
+        soft: float = 0.10,
+        duration: float | None = None,
+        name: str = "danger",
+        group: str = "danger",
+        priority: int = 85,
+    ) -> None:
+        self.bursts = max(1, int(bursts))
+        self.on = max(0.03, float(on))
+        self.off = max(0.0, float(off))
+        self.soft = max(0.01, float(soft))
+        default = self.bursts * self.on + (self.bursts - 1) * self.off
+        super().__init__(
+            default if duration is None else duration,
+            color,
+            name=name,
+            group=group,
+            priority=priority,
+        )
+
+    def render(self, now: float) -> list[Pixel]:
+        alpha = burst_envelope(
+            self.elapsed(now), self.bursts, self.on, self.off, self.soft
+        )
+        return [(self.color, alpha * 0.95)] * 4
+
+
+class WeatherFlash(Animation):
+    """A brief yellow then white flash before a thunderstorm idle."""
+
+    exclusive = True
+
+    def __init__(
+        self,
+        duration: float = 1.2,
+        name: str = "weather:thunder",
+        group: str = "weather",
+        # Below the full-charge Ripple (65): the requested single green ripple
+        # plays first, then the flash, then the storm tint.
+        priority: int = 60,
+    ) -> None:
+        super().__init__(duration, YELLOW, name=name, group=group, priority=priority)
+
+    def render(self, now: float) -> list[Pixel]:
+        progress = clamp(self.elapsed(now) / self.duration)
+        if progress < 0.45:
+            color = YELLOW
+            phase = progress / 0.45
+        else:
+            color = WHITE
+            phase = (progress - 0.45) / 0.55
+        alpha = math.sin(math.pi * clamp(phase)) ** 2
+        return [(color, alpha * 0.95)] * 4
+
+
 class DirectionalWave(Animation):
     """A fan, Wi-Fi or charger wave; reverse=True travels right to left.
 
@@ -270,7 +375,7 @@ class VoicePulse(Animation):
 
 
 class Chase(Animation):
-    """Purple thinking: a two-zone band chasing round the four zones."""
+    """A band chasing round the four zones (voice thinking, face scanning)."""
 
     def __init__(
         self,
@@ -279,8 +384,9 @@ class Chase(Animation):
         period: float = 1.2,
         name: str = "voice:thinking",
         priority: int = 30,
+        group: str = "voice",
     ) -> None:
-        super().__init__(duration, color, name=name, group="voice", priority=priority)
+        super().__init__(duration, color, name=name, group=group, priority=priority)
         self.period = max(0.2, float(period))
 
     def render(self, now: float) -> list[Pixel]:
@@ -293,6 +399,30 @@ class Chase(Animation):
             alpha = smoothstep(0.0, 1.0, 1.0 - distance / 0.34) * 0.82 * fade
             pixels.append((self.color, alpha))
         return pixels
+
+
+class FaceScan(Chase):
+    """A white chase across the zones while Howdy looks for a face."""
+
+    exclusive = True
+
+    def __init__(
+        self,
+        color: RGB = WHITE,
+        duration: float = 12.0,
+        period: float = 0.9,
+        name: str = "face:scanning",
+        group: str = "face",
+        priority: int = 78,
+    ) -> None:
+        super().__init__(
+            color=color,
+            duration=duration,
+            period=period,
+            name=name,
+            priority=priority,
+            group=group,
+        )
 
 
 class Wave(Animation):

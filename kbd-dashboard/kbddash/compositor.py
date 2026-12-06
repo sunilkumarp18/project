@@ -28,7 +28,6 @@ from .sensors import Snapshot
 #: The only display mode left. Wi-Fi strength was removed from the project.
 MODE_CYCLE = ("battery",)
 
-BATTERY_CHARGING = (46, 204, 113)
 BATTERY_DISCHARGING = (42, 142, 255)
 #: A bright blue for the whole-keyboard on-battery below-10% warning.
 BATTERY_LOW_BLUE = (40, 104, 255)
@@ -43,8 +42,9 @@ class FrameResult:
     mode: str
 
 
-def _battery_color(charging: bool) -> RGB:
-    return BATTERY_CHARGING if charging else BATTERY_DISCHARGING
+def _battery_color() -> RGB:
+    """The battery bar is blue in every state; green means a completed charge."""
+    return BATTERY_DISCHARGING
 
 
 def _pulse(now: float, period: float) -> float:
@@ -64,17 +64,44 @@ class Compositor:
         snapshot: Snapshot,
         base: list[RGB],
         mode: str = "",
+        weather: list[RGB] | None = None,
+        ambient_heat: bool = False,
     ) -> FrameResult:
-        del mode  # there is only the battery bar now
+        del mode  # there is only the battery bar and the weather idle
+
+        if ambient_heat:
+            # Ambient-keys owns the screen mimic; only the hot ends may
+            # interrupt it. The base is the last frame ambient-keys wrote,
+            # read back from the keyboard, so the other zones stay in step.
+            frame = [[float(channel) for channel in zone] for zone in base]
+            hot_alert = self._apply_hot(frame, snapshot, now)
+            zones = [
+                (
+                    max(0, min(255, int(zone[0] + 0.5))),
+                    max(0, min(255, int(zone[1] + 0.5))),
+                    max(0, min(255, int(zone[2] + 0.5))),
+                )
+                for zone in frame
+            ]
+            return FrameResult(
+                zones=zones,
+                active="",
+                alert=hot_alert or "heat",
+                mode="ambient",
+            )
+
         dt = 0.0 if self._last == 0.0 else max(0.0, min(0.35, now - self._last))
         self._last = now
-        frame = [[float(channel) for channel in zone] for zone in base]
+        frame = [
+            [float(channel) for channel in zone]
+            for zone in (weather if weather is not None else base)
+        ]
 
-        if self.cfg.typing.enabled:
+        if self.cfg.typing.enabled and weather is None:
             self._apply_typing(frame, snapshot)
 
         low = self._low_battery(snapshot)
-        if self.cfg.status.enabled:
+        if weather is None and self.cfg.status.enabled:
             if low:
                 self._apply_low_battery(frame, now)
             else:
@@ -83,9 +110,12 @@ class Compositor:
         # Heat always has the last visual word: a hot CPU turns the left end
         # red and a hot GPU turns the right end red, even below 10% battery.
         hot_alert = self._apply_hot(frame, snapshot, now)
-        alert = self._apply_alerts(snapshot)
-        if hot_alert:
-            alert = hot_alert
+        if weather is not None:
+            alert = hot_alert or "weather idle"
+        else:
+            alert = self._apply_alerts(snapshot)
+            if hot_alert:
+                alert = hot_alert
 
         under = self.fader.update(
             [
@@ -121,7 +151,7 @@ class Compositor:
             zones=zones,
             active=active,
             alert=alert,
-            mode="battery",
+            mode="weather" if weather is not None else "battery",
         )
 
     # -- layers ----------------------------------------------------------
@@ -168,8 +198,7 @@ class Compositor:
         if percent is None:
             return
         percent = clamp(float(percent) / 100.0) * 100.0
-        charging = snapshot.battery_plugged is True
-        self._bar(frame, percent, _battery_color(charging), now)
+        self._bar(frame, percent, _battery_color(), now)
 
     def _apply_low_battery(self, frame: list[list[float]], now: float) -> None:
         """On battery below 10% the whole keyboard breathes bright blue.
@@ -192,7 +221,9 @@ class Compositor:
     ) -> str:
         """CPU is the left zone, GPU is the right zone; each is independent."""
         hot: list[str] = []
-        pulse = 0.42 + 0.58 * _pulse(now, 2.4)
+        # A high floor keeps a hot end visibly red even over a bright battery
+        # bar or a screen-mimic colour; it still breathes.
+        pulse = 0.75 + 0.25 * _pulse(now, 2.4)
         if (
             snapshot.cpu_temp is not None
             and snapshot.cpu_temp >= float(self.cfg.status.cpu_hot)

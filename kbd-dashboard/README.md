@@ -2,21 +2,26 @@
 
 Your keyboard becomes a glanceable battery dashboard. The Wi-Fi strength bar
 was removed completely: joining or leaving a Wi-Fi network sends one yellow
-wave instead. On battery, below 10% the whole keyboard slowly breathes
-bright blue. CPU heat turns the left end red and GPU heat turns the right
+wave instead. On battery, below 10% one yellow/red wave fires and the whole
+keyboard then slowly breathes bright blue. CPU heat turns the left end red and GPU heat turns the right
 end red, breathing over everything. Left and right fan changes send a purple
 wave in their direction. Command completion, desktop notifications and the
 water reminder send a yellow wave followed by red. Every event wave turns
-the whole keyboard dark first, sweeps across it, and then the battery bar
-returns unchanged; the assistant's speaking wave hides the bar too, and
-`voice idle` brings it back. Charging is green; on battery is blue.
+the whole keyboard dark first, sweeps across it, and then the idle layer
+returns unchanged; the assistant's speaking wave hides it too, and
+`voice idle` brings it back. The battery bar is blue in every state; green
+is reserved for a completed charge, whose single centre-out ripple hands the
+idle layer to the Open-Meteo weather tint, and for the charger/face waves.
+While `ambient-keys` is on, the screen mimic owns the keyboard at idle; the
+dashboard takes it back only for these alerts and a hot end, then hands it
+over again.
 
 **No screen recording and no screen sharing.** The screen was the original
 ambient base layer, but that path is removed: there is no portal request, no
 ScreenCast permission, no `gst-launch` capture and no `[ambient]` setting. The
-base is a single configured colour (a very dim warm glow by default), and
-status or events paint over it only when something is notable. The daemon
-never asks for access to your screen.
+base is a single configured colour (a dim blue by default), and status or
+events paint over it only when something is notable. The daemon never asks
+for access to your screen.
 
 The four-zone RGB keyboard and its sysfs writer are already solved in the
 sibling [`ambient-keys`](../ambient-keys) project; this repository reuses its
@@ -62,20 +67,26 @@ Why each missing package is not a problem:
 ## What the keyboard shows
 
 The keyboard has four physical zones and one firmware brightness. There is
-no Wi-Fi strength bar and no four-zone display mode; the normal layer is
-always a left-to-right battery bar.
+no Wi-Fi strength bar and no four-zone display mode; the normal layer is a
+left-to-right battery bar, replaced by the weather tint while plugged at 100%
+after a full charge.
 
 | State | The whole keyboard |
 | --- | --- |
-| normal | a battery bar filled from the left; green while charging, blue on battery |
-| on battery below 10% | every zone slowly breathes bright blue; plugging in stops it |
+| normal | a blue battery bar filled from the left over a dim blue base |
+| full charge (100%, plugged) | one slow green ripple from the middle out, then the weather idle tint |
+| weather idle | cold blue or warm orange; a slow flicker in rain; a yellow/white flash before a thunderstorm |
+| while `ambient-keys` is on | the screen mimic owns the keyboard; the dashboard takes it over only for alerts and heat |
+| sudo or recursive delete | all four zones blink red three times slowly, then the layer underneath resumes |
+| face scan (CLI) | a white chase while scanning, a green wave on success, two slow red bursts on failure |
+| on battery below 10% | one yellow/red wave, then every zone slowly breathes bright blue; plugging in stops it |
 | CPU hot | the left end breathes red over the battery or low-battery layer |
 | GPU hot | the right end breathes red over the battery or low-battery layer |
 | Wi-Fi joined or left | one yellow wave across all zones |
 | left fan changed | one purple wave travelling left → right |
 | right fan changed | one purple wave travelling right → left |
-| command / desktop notification | a yellow wave, then a red wave, then the battery bar |
-| charger plugged / unplugged | green / blue wave left → right / right → left, then the battery bar |
+| command / desktop notification | a yellow wave, then a red wave, then the idle layer |
+| charger plugged / unplugged | green / blue wave left → right / right → left, then the idle layer |
 
 A wave is not drawn on top of the bar: it hides the battery bar, the typing
 glow and the heat ends while it travels, so the keyboard is dark except for
@@ -84,12 +95,23 @@ the band.
 A bar fills from the left and dims from the right to the left: 25% lights
 only the first zone, 30–35% lights only part of the second, 50% lights the
 first two fully, and the unfilled zones keep the base colour. On battery the
-bar is blue; while charging it is green. At 10% or above the bar is normal;
-on battery, strictly below 10% the whole keyboard breathes bright blue
-instead, so a very low battery is visible everywhere. Plugging the charger
-in stops that breathing at once and the green charging bar comes back.
+bar is blue in every battery state. At 10% or above the bar is normal; on
+battery, strictly below 10% one yellow/red wave fires and the whole keyboard
+then breathes bright blue, so a very low battery is visible everywhere.
+Plugging the charger in stops that breathing at once and the blue bar comes
+back. Green is reserved for
+the charger-plugged wave, a completed charge's ripple and face success.
 CPU/GPU heat has the final visual word: a hot left side or right side stays
 red over the blue warning.
+
+When the charger is plugged and the level first reaches 100%, one slow
+green ripple travels from the middle out. The idle layer then becomes the
+current weather from Open-Meteo (no API key): cold temperatures tint it
+blue, warm ones orange, rain adds a slow flicker and a thunderstorm gets a
+brief yellow/white flash. The location is found by keyless IP geolocation
+once a day, or set `weather.latitude`/`weather.longitude`; the last good
+reading survives a network failure. This tint is used only while plugged at
+100%; unplugging returns to the battery bar.
 
 CPU heat is always the left end and GPU heat is always the right end,
 independently, and both can breathe red at once. A fan change of at least
@@ -105,9 +127,17 @@ switching to a different SSID sends one yellow wave; the radio being turned
 on or off is not treated as a network event. The daemon reads association
 with `iw`, not a signal meter.
 
-"Ambient" here is this dashboard's own base and typing layer. The separate
-`ambient-keys` service is another writer of the same hardware attribute and
-is still stopped so the two processes cannot flicker the keyboard.
+### Ambient-keys coexistence
+
+The separate `ambient-keys` mimic (`lightOn`) and the dashboard write the
+same hardware attribute. They now share a 0.6 s lease in
+`$XDG_RUNTIME_DIR/kbd-dashboard/keyboard.lease` instead of refusing to run
+together. The mimic owns the keyboard at idle. A notification wave,
+fan/charger edge, low battery or hot end claims a higher-priority lease and
+takes over; when it ends the dashboard drops its lease and the mimic
+repaints the screen colour. `lightOff` stops the mimic only, so the
+dashboard's idle layer returns within a second without restarting it: the
+blue battery bar, or the weather tint after a full charge.
 
 ## Quick start
 
@@ -119,10 +149,14 @@ is still stopped so the two processes cannot flicker the keyboard.
 ./kbd-dashboard run                           # the real keyboard
 ```
 
+For a copy-pasteable end-to-end test sheet, including the mock journal lines
+for sudo and face results, see [MANUAL_TESTING.md](MANUAL_TESTING.md).
+
 There is **no screen-sharing dialog** and no portal permission step. The
-default base is a very dim warm glow; the keyboard changes only when a
-status threshold, event, alert or typing heat adds a colour. Set
-`color.base` to `#000000` if you want it dark at idle.
+default base is a dim blue, so the idle keyboard reads as a blue battery
+bar; the keyboard changes when a status threshold, event, alert or typing
+heat adds a colour. Set `color.base` to `#000000` if you want it dark at
+idle.
 
 Stop with `Ctrl+C`. The keyboard is restored to whatever state it was in
 before `kbd-dashboard` started (disable with `output.restore = false`). The
@@ -143,7 +177,7 @@ event socket is at `/tmp/kbd.sock`, the status endpoint is at
 | `./kbd-dashboard doctor` | hardware, sensors, daemon, service and hooks report |
 | `./kbd-dashboard selftest` | offline checks; no hardware or screen access |
 | `./kbd-dashboard config [--write]` | print or write the configuration |
-| `./kbd-dashboard install-hooks [--apply] [--remove] [--shell bash\|zsh\|both]` | long-command feedback for your shell |
+| `./kbd-dashboard install-hooks [--apply] [--remove] [--shell bash\|zsh\|both]` | long-command feedback and the red sudo/rm guard for your shell |
 | `./kbd-dashboard install-service [--apply] [--start] [--remove]` | the systemd user unit |
 | `./kbd-dashboard watch-voice [--log PATH] [--from-start] [--print]` | turn the voice assistant's log into voice states |
 
@@ -190,6 +224,12 @@ curl -s -X POST 127.0.0.1:8780/event -H 'Content-Type: application/json' \
 | `charger_unplugged` | one blue wave sweeping right → left | 55 |
 | `fan_change [left\|right] [rpm]` | one purple wave in that direction | 55 |
 | `water_due` | yellow wave, then red wave | 50 |
+| `danger [rm\|rmdir\|sudo]` | all four zones blink red three times slowly (about 2.2 s) | 85 |
+| `face scanning` | an exclusive white chase across the zones | 78 |
+| `face success` | one green wave | 80 |
+| `face failure` | two slow red bursts (about 1.3 s) | 80 |
+| `charge_complete` | one slow green ripple from the middle out | 65 |
+| `charge_full` / `facelock` / `sudo` | aliases for `charge_complete` / `face` / `danger` | — |
 | `flash [#rrggbb]` | two flashes across all zones | 70 |
 | `voice listening` | white breathing pulse | 30 |
 | `voice thinking` | purple chase across the zones | 30 |
@@ -202,11 +242,12 @@ waiting, plays the highest priority first and preempts a lower priority
 event with a higher one. A notification therefore interrupts a build wave.
 Repeated notifications are throttled by `notifications.min_gap`.
 
-The only persistent battery state is the on-battery below-10% bright-blue
-breathing; CPU/GPU heat can breathe red over it. Wi-Fi connection, fan speed,
-charger, command completion, desktop notification and water reminders
-are all waves that expire back to the battery percentage. The assistant's
-speaking wave hides the bar too; `voice idle` brings it back.
+The persistent layers are the battery bar, the weather tint while plugged at
+100% after a full charge, and the on-battery below-10% bright-blue
+breathing; CPU/GPU heat can breathe red over them. Wi-Fi connection, fan
+speed, charger, command completion, desktop notification and water reminders
+are all waves that expire back to the current idle layer. The assistant's
+speaking wave hides it too; `voice idle` brings it back.
 
 ### Long commands: the shell hook
 
@@ -236,9 +277,32 @@ The hook uses `nc -U` when it exists and the launcher otherwise; it runs in
 the background in a subshell, so your prompt never waits and bash does not
 print a `Done` notice for it. Open a new shell, or `source ~/.bashrc`,
 after installing; the block upgrades an older install in place. If another program already owns a `DEBUG` trap, the hook does
-not steal it: long-command feedback is simply skipped in that shell rather
-than breaking the other tool. Re-run `install-hooks --apply` after changing
+not steal it: both long-command timing and the rm/sudo pre-check are
+skipped in that shell rather than breaking the other tool; the journal
+watcher still covers sudo. Re-run `install-hooks --apply` after changing
 `events.slow_seconds`, because the threshold is written into the block.
+
+### Sudo, recursive delete and face unlock
+
+The installed shell hook blinks red on all four zones before a command that
+starts with `sudo`, an `rm` carrying `-r`/`-R`/`-d`/`--recursive`/`--dir`,
+or `rmdir`. Absolute paths (`/usr/bin/sudo`, `/bin/rm`) are matched by
+their basename too. The guard reads the first word of each command segment,
+so removals hidden in wrappers (`env rm`, `xargs rm`), scripts, or a file
+manager are not seen; sudo from those is still covered by the journal
+watcher.
+The journal watcher does the same for every sudo invocation, including from
+another terminal, a script or a GUI prompt, so it covers more than the
+interactive shell. Each danger warning is three slow red bursts (0.45 s on,
+0.40 s off; about 2.2 s total); repeated sudo blinks are throttled to one
+per 2.5 s.
+
+Face feedback hooks into `face-unlock`: `test` and `enroll` send a white
+chase while the camera scans, a green wave on success and two slow red
+bursts on failure. Howdy's PAM module does not log the moment a scan starts,
+so a real login gets the green/red outcome from the journal but not the
+white chase; the CLI gets all three. If the dashboard is not running the
+helper is silent and authentication is unaffected.
 
 ### Desktop notifications
 
@@ -266,10 +330,11 @@ dbus-send --session --print-reply --dest=org.freedesktop.DBus \
 ### Battery and water
 
 `psutil.sensors_battery()` reports the level and whether the charger is
-plugged. On battery the bar is blue; while charging it is green. On
-battery, strictly below `status.battery_low` (10%) the whole keyboard
-slowly breathes bright blue; plugging the charger in stops the breathing
-at once and the green charging bar comes back, even at 9%. At 10% and above
+plugged. The bar is blue in every battery state; charging is shown in
+`status` and by the green plug-in wave, not by a green bar. On battery,
+strictly below `status.battery_low` (10%) the whole keyboard slowly breathes bright blue after one yellow/red notification wave;
+plugging the charger in stops the breathing at once and the blue bar comes
+back, even at 9%. At 10% and above
 the normal bar is shown. CPU/GPU heat has
 precedence over the low-battery layer and keeps the hot side red. A
 connection edge produces the quick green `charger_plugged` band sweeping
@@ -345,20 +410,22 @@ says exactly what is missing. Typing heat can be set to `enabled = false`.
 ## How a frame is composed
 
 ```text
-static base colour ─────┐
-typing heat (evdev)    ─┤
-battery bar; <10% blue ─┼─▶ layers ─▶ fader ─▶ waves ─▶ 4 colours @30 fps
-CPU left / GPU right   ─┤                (glide)  (hide bar)     │
-command / notification ─┘                                      ▼
+static base colour ──────┐
+typing heat (evdev)     ─┤
+battery / weather idle  ─┼─▶ layers ─▶ fader ─▶ waves ─▶ 4 colours @30 fps
+CPU left / GPU right    ─┤                (glide)  (hide bar)     │
+command / notification  ─┘                                      ▼
                                                     per_zone_mode sysfs
 ```
 
 The base is a constant colour, not a screen sample. The battery bar is the
-normal layer; on battery strictly below 10% it becomes a whole-keyboard
-bright-blue breath. CPU/GPU heat overlays the ends, then a Wi-Fi, fan,
+idle layer; on battery strictly below 10% a yellow/red wave fires once and
+then it becomes a whole-keyboard bright-blue breath. CPU/GPU heat overlays the ends, then a Wi-Fi, fan,
 charger, command, notification or water wave replaces the visible layers
-while it travels: the keyboard goes dark, the wave sweeps, and the battery
-percentage resumes untouched when the wave expires.
+while it travels: the keyboard goes dark, the wave sweeps, and the idle
+layer resumes untouched when the wave expires. When ambient-keys is running,
+it owns this whole stack at idle through the shared lease; the dashboard then
+composites only a wave or a hot end over the mimic's last frame.
 
 * **Fades.** Below the events, each channel follows its target with a time
   constant (0.18 s brightening, 0.55 s darkening), so a colour change and a
@@ -372,12 +439,13 @@ percentage resumes untouched when the wave expires.
   at 24/s and deduplicated by `color.min_delta`; a still keyboard costs one
   keepalive write every 3 s. A write error backs off (up to 30 s) instead of
   killing the dashboard; a missing keyboard at startup is a real error.
-* **One writer.** A lock file in `~/.local/state/kbd-dashboard/` gives one
-  live dashboard exclusive ownership. A second `kbd-dashboard` refuses to
-  start, and the daemon also refuses to start while an `ambient-keys`
-  process is running; if one appears later, it stops instead of letting two
-  writers flicker the LEDs. The one-shot `zones` command uses the same lock,
-  so stop the daemon before using it.
+* **One dashboard, shared keyboard.** A lock file in
+  `~/.local/state/kbd-dashboard/` stops a second dashboard. `ambient-keys`
+  is not a conflict: a short lease in the runtime directory decides which
+  process writes each frame, the dashboard yields to the mimic at idle and
+  preempts it for alerts and heat, and a crashed writer's lease expires in
+  0.6 s. The one-shot `zones` command uses the dashboard lock, so stop the
+  daemon before using it.
 * **One brightness.** The hardware brightness is fixed by
   `color.brightness`; load and pulses are encoded in the zone colours.
 
@@ -393,7 +461,7 @@ including the absence of any screen-capture setting. The ones worth touching:
 
 | Setting | Default | Why |
 | --- | --- | --- |
-| `color.base` | `#22170c` | steady dim warm base; set `#000000` for a dark keyboard |
+| `color.base` | `#0a2140` | steady dim blue base, so the idle bar reads blue; set `#000000` for dark |
 | `color.brightness` | `100` | the firmware level; per-zone intensity lives in the colours |
 | `color.keepalive` | `3` | how often an unchanged frame is re-asserted |
 | `status.cpu_hot` / `gpu_hot` | `85` / `83` | breathe red on the left / right end |
@@ -405,6 +473,10 @@ including the absence of any screen-capture setting. The ones worth touching:
 | `events.fan_delta` | `120` | accumulated fan RPM change for one purple wave |
 | `water.interval` | `45` | minutes between water reminders |
 | `typing.heat` | `0.4` | maximum warmth of the typing glow |
+| `weather.refresh_seconds` | `900` | how often Open-Meteo is asked again |
+| `weather.latitude` / `longitude` | `0` / `0` | set both to skip IP geolocation |
+| `watch.enabled` | `true` | journal feedback for sudo and Howdy results |
+| `watch.face_timeout` | `12` | how long the white chase runs without a result |
 | `dashboard.fps` | `30` | composite rate; hardware writes are capped separately |
 
 ## Autostart
@@ -417,16 +489,13 @@ journalctl --user -u kbd-dashboard -f
 
 The unit runs after `graphical-session.target` and restarts on failure with
 a finite retry budget (10 starts per 10 minutes). It does not request screen
-access, so it starts without a portal dialog. If another writer owns the
-keyboard, the unit exits with status 6 and stays stopped instead of looping;
-stop the other writer and start the unit again. It is only written with
-`--apply`; without it the unit is printed. Remove it with
-`install-service --remove`.
-
-Do **not** run `ambient-keys` at the same time: it writes the same
-`per_zone_mode` attribute and two writers produce flicker. Its autostart was
-disabled when this project was fixed; re-enable it only after stopping
-`kbd-dashboard`.
+access, so it starts without a portal dialog. A second `kbd-dashboard`
+exits with status 6 and stays stopped instead of looping. `ambient-keys` is
+not a conflict: both units can be enabled, the runtime lease decides which
+process writes each frame, and the dashboard yields at idle and takes over
+for alerts. Only stop the daemon for the one-shot `zones` command. The unit
+is only written with `--apply`; without it the unit is printed. Remove it
+with `install-service --remove`.
 
 ## Troubleshooting
 
@@ -435,7 +504,7 @@ disabled when this project was fixed; re-enable it only after stopping
 | `no write permission on …/per_zone_mode` | Your user is not in the attribute's group: `sudo usermod -aG linuwu_sense $USER`, then log out and in. `doctor` prints the exact group. |
 | `the Acer four-zone keyboard interface was not found` | `linuwu_sense` is not loaded, or the model is not four-zone. `doctor` shows the module and the path. |
 | Keyboard is dark | Check `./kbd-dashboard status` for the battery bar; for a hardware check stop the daemon, then use `./kbd-dashboard zones 7aff3b --restore`. |
-| Keyboard flickers or blinks continuously | Another program is writing the same keyboard. Stop `ambient-keys` (`systemctl --user stop ambient-keys`) and use only one writer. |
+| Keyboard flickers or blinks continuously | Another program is writing the same keyboard. `./kbd-dashboard status` shows the lease owner and the running `ambient-keys`; stop the non-cooperating writer or restart the service. |
 | Colours look washed out | Raise `color.brightness`, or choose a brighter `color.base`. |
 | Typing glow never appears | `doctor` says whether `/dev/input/event4` is readable; fix the permission or set `typing.enabled = false`. |
 | Notifications never wave | `doctor` shows `dbus-monitor`; check with the fake `dbus-send` above. A locked screen may not deliver notifications to the session. |
@@ -454,8 +523,8 @@ disabled when this project was fixed; re-enable it only after stopping
   desktop. This is intentional: the daemon never requests screen sharing.
 * There is one battery bar and no Wi-Fi strength bar. A hot CPU turns the
   left end red and a hot GPU turns the right end red; on battery strictly
-  below 10% the whole keyboard breathes bright blue, with heat keeping its
-  side red, and plugging in stops the breathing. Wi-Fi only reports
+  below 10% a wave fires and the whole keyboard breathes bright blue, with
+  heat keeping its side red, and plugging in stops the breathing. Wi-Fi only reports
   association changes as a yellow wave.
 * The notification watcher depends on `dbus-monitor` and the session bus. It
   observes method calls, is best-effort, and cannot see notifications from a
@@ -469,9 +538,9 @@ disabled when this project was fixed; re-enable it only after stopping
 * The event socket is local, 0600 and unauthenticated: anything that can
   write it can send an event. The HTTP endpoint listens on 127.0.0.1 only;
   do not expose it to a network.
-* The lock protects against two kbd-dashboard processes and detects a
-  running ambient-keys. It cannot stop an unrelated program from writing
-  `per_zone_mode` directly; the single-writer rule is only as strong as the
-  cooperative programs on the machine.
+* The output lock stops two kbd-dashboard processes; a 0.6 s runtime lease
+  coordinates the dashboard with ambient-keys. Neither can stop an
+  unrelated program from writing `per_zone_mode` directly; the shared
+  keyboard is only as orderly as the cooperative programs on the machine.
 * One machine, one user service; `doctor` is the source of truth for what
   is actually available.

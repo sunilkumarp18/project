@@ -1,10 +1,12 @@
-"""The shell hook that reports long commands.
+"""The shell hook: long-command timing and the red sudo/rm guard.
 
 The hook measures one command's run time and only speaks up when it exceeded
-the same threshold the daemon configures (10 s by default). Bash has no
-``preexec``; its DEBUG trap marks the start of a command and PROMPT_COMMAND
-measures it afterwards. If another program already owns a DEBUG trap the hook
-does not steal it, and long-command feedback is simply off in that shell.
+the same threshold the daemon configures (10 s by default). It also checks
+each command segment before it runs and sends a danger event when the
+command starts with sudo, rmdir, or an rm that removes a directory. Bash has
+no ``preexec``; its DEBUG trap marks the start and
+PROMPT_COMMAND measures afterwards. If another program already owns a DEBUG
+trap the hook does not steal it, and both features are off in that shell.
 """
 
 from __future__ import annotations
@@ -27,13 +29,61 @@ def _send_function(socket: str, launcher: str) -> str:
     return f"""\
     __kbd_dashboard_socket={sock}
     __kbd_dashboard_launcher={launch}
-    __kbd_dashboard_send() {{
+    __kbd_dashboard_send_line() {{
         if command -v nc >/dev/null 2>&1; then
-            ( printf 'event command_finished %s %s\\n' "$1" "$2" |
+            ( printf '%s\\n' "$*" |
                 nc -U -w 1 "$__kbd_dashboard_socket" >/dev/null 2>&1 & )
         else
-            ( command "$__kbd_dashboard_launcher" event command_finished "$1" "$2" \\
+            ( command "$__kbd_dashboard_launcher" event "$@" \\
                 >/dev/null 2>&1 & )
+        fi
+    }}
+    __kbd_dashboard_send() {{
+        __kbd_dashboard_send_line event command_finished "$1" "$2"
+    }}
+    # A red blink for sudo and directory removal. Checked when the command
+    # starts, before sudo asks for a password, not after it finishes. The
+    # basename of the first word is matched, so `/usr/bin/sudo` and `/bin/rm`
+    # work, while `grep sudo file` does not blink. Wrappers such as `env rm`
+    # and scripts are outside what this can see; the journal covers sudo.
+    __kbd_dashboard_guard() {{
+        local rest=$1 danger= segment args
+        while :; do
+            segment=${{rest%%[;|&]*}}
+            rest=${{rest#"$segment"}}
+            rest=${{rest#?}}
+            segment=${{segment#"${{segment%%[![:space:]]*}}"}}
+            # Match the basename of the first word, so /usr/bin/sudo and
+            # /bin/rm are caught as well as the bare names.
+            local head=${{segment%%[[:space:]]*}}
+            local tail=${{segment#"$head"}}
+            case ${{head##*/}} in
+                sudo)
+                    if [[ -z $tail || $tail == [[:space:]]* ]]; then
+                        danger=sudo
+                    fi
+                    ;;
+                rmdir)
+                    if [[ -z $tail || $tail == [[:space:]]* ]]; then
+                        danger=rmdir
+                    fi
+                    ;;
+                rm)
+                    args=" $tail "
+                    if [[ $args == *[[:space:]]-[drR]* ||
+                          $args == *[[:space:]]-[[:alpha:]]*[drR][[:alpha:]]* ||
+                          $args == *[[:space:]]--recursive* ||
+                          $args == *[[:space:]]--dir* ]]; then
+                        danger=rm
+                    fi
+                    ;;
+            esac
+            if [[ -n $danger || -z $rest ]]; then
+                break
+            fi
+        done
+        if [[ -n $danger ]]; then
+            __kbd_dashboard_send_line event danger "$danger"
         fi
     }}"""
 
@@ -61,6 +111,9 @@ if [[ $- == *i* ]]; then
                 __kbd_dashboard_armed=1
                 __kbd_dashboard_start=${{EPOCHREALTIME//[.,]/}}
             fi
+            # Every simple command is checked, so `true | sudo true` and
+            # `make && rm -rf build` see their second half too.
+            __kbd_dashboard_guard "$BASH_COMMAND"
         }}
         trap '__kbd_dashboard_mark' DEBUG
     fi
@@ -127,6 +180,7 @@ if [[ -o interactive ]]; then
     typeset -F __kbd_dashboard_start=0
     __kbd_dashboard_preexec() {{
         __kbd_dashboard_start=${{EPOCHREALTIME//,/.}}
+        __kbd_dashboard_guard "$1"
     }}
     __kbd_dashboard_precmd() {{
         local status=$? elapsed=0
