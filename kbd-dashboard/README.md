@@ -475,5 +475,3 @@ disabled when this project was fixed; re-enable it only after stopping
   cooperative programs on the machine.
 * One machine, one user service; `doctor` is the source of truth for what
   is actually available.
-
-Test
