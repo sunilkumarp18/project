@@ -1,0 +1,92 @@
+# kbd-dashboard — configuration
+#
+# Copy to ~/.config/kbd-dashboard/config.toml, or run:
+#   ./kbd-dashboard config --write
+# Every value below is the built-in default.
+
+[output]
+# Override the linuwu-sense sysfs attribute; empty autodetects it.
+sysfs_path = ""
+# Put the keyboard back the way it was when the daemon exits.
+restore = true
+
+[color]
+# Steady base colour. No screen capture is involved. The default is a very
+# dim warm glow; use #000000 for a dark keyboard.
+base = "#22170c"
+# Firmware brightness of the four zones, 0..100.
+brightness = 100
+# Time constants in seconds for brightening and darkening the base layers.
+attack = 0.18
+release = 0.55
+# Ignore channel changes smaller than this (0..255).
+min_delta = 3
+# Rewrite the hardware state this often even when nothing changes.
+keepalive = 3.0
+# Hard cap on hardware writes per second.
+max_writes_per_sec = 24.0
+
+[status]
+# The status layer itself. There is no four-zone or Wi-Fi strength mode.
+enabled = true
+# The whole keyboard is one left-to-right battery bar.
+mode = "battery"
+# A hot CPU colours the left end red; a hot GPU colours the right end.
+cpu_hot = 85.0
+gpu_hot = 83.0
+# On battery, strictly below this percentage the whole keyboard breathes
+# bright blue. Plugging the charger in stops the breathing at once and the
+# green charging bar returns. At 10% or above: 25% lights one zone,
+# 30–35% lights the second only partly, and 50% lights the first two fully.
+battery_low = 10.0
+
+[events]
+enabled = true
+# A command is "long" from this many seconds upward.
+slow_seconds = 10.0
+# A gradual or single fan change of this many RPM sends one wave.
+fan_delta = 120.0
+# How many temporary animations may wait behind the visible one.
+queue = 8
+# Drop repeated events of the same kind inside this window.
+min_gap = 0.8
+
+[notifications]
+# Watch the session bus with dbus-monitor. Every desktop notification is
+# a yellow wave followed by a red wave across all zones.
+enabled = true
+# At most one notification wave in this many seconds.
+min_gap = 2.0
+
+[water]
+# One yellow-to-red notification wave when due, then the battery bar
+# resumes; `kbd-dashboard water` (or an event) resets it.
+enabled = true
+interval = 45.0
+
+[voice]
+# Listening, thinking and speaking animations fade after this many seconds.
+enabled = true
+timeout = 30.0
+
+[typing]
+# Typing speed as heat: faster typing, warmer keyboard; no per-key lighting.
+enabled = true
+# Explicit input device; empty means the built-in AT keyboard.
+device = ""
+# Keystrokes per second that count as full heat.
+full_speed = 8.0
+# Half-life of the cool-down, in seconds.
+half_life = 1.4
+# Maximum alpha of the warm glow (0..1).
+heat = 0.4
+color = "#ff8c28"
+
+[dashboard]
+# Composite frames per second; the hardware writes are capped separately.
+fps = 30.0
+# The Unix socket for events, and for the shell hook.
+socket = "/tmp/kbd.sock"
+# A loopback HTTP endpoint for webhooks and browsers.
+http = true
+http_port = 8780

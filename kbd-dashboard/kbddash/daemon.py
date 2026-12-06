@@ -1,0 +1,714 @@
+"""The one daemon: sensors in, layers merged, one battery bar out.
+
+A fixed 30 fps loop composites the static base colour, the typing glow, the
+battery or Wi-Fi bar, the hot CPU/GPU ends and the temporary event wave. It
+never captures or requests the screen. Writes to the keyboard are capped and
+deduplicated; a write error backs off instead of killing the whole dashboard,
+while a missing keyboard at startup is a real error.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import signal
+import time
+from dataclasses import asdict, dataclass, field
+from typing import Callable
+
+from . import __version__
+from .animations import (
+    AlertWave,
+    AnimationManager,
+    Chase,
+    DirectionalWave,
+    DoubleFlash,
+    VoicePulse,
+    Wave,
+    YELLOW,
+)
+from .color import hex_to_rgb, rgb_to_hex
+from .compositor import MODE_CYCLE, Compositor, FrameResult
+from .config import Config
+from .notifications import NotificationWatcher
+from .output import OutputBusy, OutputLease, build as build_output
+from .protocol import Action
+from .sensors import SensorHub, Snapshot
+from .server import EventServer
+from .state import WaterTracker
+from .system import competing_ambient_keys, machine_label
+
+#: Frame, event and write counters reported by status.
+@dataclass
+class Stats:
+    started: float = field(default_factory=time.monotonic)
+    frames: int = 0
+    writes: int = 0
+    skipped: int = 0
+    events: int = 0
+    ignored: int = 0
+    errors: int = 0
+    sensor_polls: int = 0
+
+
+def _battery_status(percent: float | None, low: float) -> float | None:
+    """Status battery, floored while low so 9.96% never reads as 10.0%."""
+    if percent is None:
+        return None
+    value = float(percent)
+    if value < float(low):
+        return int(value * 10.0) / 10.0
+    return round(value, 1)
+
+
+class Dashboard:
+    """The daemon itself; it is also the event sink for the server."""
+
+    def __init__(
+        self,
+        cfg: Config,
+        dry_run: bool = False,
+        say: Callable[[str], None] | None = None,
+        log: Callable[[str], None] | None = None,
+    ) -> None:
+        self.cfg = cfg
+        self.say = say or print
+        self.log = log or (lambda message: None)
+        self.stats = Stats()
+        self.machine = machine_label()
+        self.output = build_output(cfg.output, dry_run=dry_run, log=self.log)
+        self.base = [hex_to_rgb(cfg.color.base)] * 4
+        self.hub = SensorHub(cfg.status, cfg.typing, self.log)
+        self.water = WaterTracker(cfg.water)
+        self.manager = AnimationManager(
+            cfg.events.queue, cfg.events.min_gap, self.log
+        )
+        self.compositor = Compositor(cfg, self.manager)
+        self.notifications = NotificationWatcher(
+            cfg.notifications.enabled, self._notification_from_thread, self.log
+        )
+        self.server = EventServer(
+            self,
+            cfg.dashboard.socket,
+            cfg.dashboard.http,
+            cfg.dashboard.http_port,
+            self.log,
+        )
+        self.dry_run = bool(dry_run)
+        self.display_mode = (
+            cfg.status.mode if cfg.status.mode in MODE_CYCLE else "battery"
+        )
+        self._snapshot = Snapshot()
+        self._result = FrameResult(
+            [(0, 0, 0)] * 4, "", "", self.display_mode
+        )
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stop = asyncio.Event()
+        self._deadline: float | None = None
+        self._signals: list[int] = []
+        self._last_write = 0.0
+        self._last_zones: list[RGB] | None = None
+        self._last_brightness = -1
+        self._sink_failures = 0
+        self._sink_ready_at = 0.0
+        self._sink_log_at = -1e9
+        self._sensor_log_at = -1e9
+        self._fan_reference: tuple[float | None, float | None] = (None, None)
+        self._water_due_sent = False
+        self._battery_logged = False
+        self._competing_logged = False
+
+    # -- event sink ------------------------------------------------------
+
+    def submit(self, action: Action) -> dict:
+        now = time.monotonic()
+        self.stats.events += 1
+        event = action.event
+        args = action.args
+        if not self.cfg.events.enabled and event != "mode":
+            self.stats.ignored += 1
+            return {"ok": True, "ignored": True, "message": "events are disabled"}
+        message = ""
+
+        if event == "command_finished":
+            state = args[0] if args else "success"
+            seconds = 0.0
+            if len(args) > 1 and args[1]:
+                try:
+                    seconds = float(args[1])
+                except ValueError:
+                    seconds = 0.0
+            if seconds and seconds < float(self.cfg.events.slow_seconds):
+                self.stats.ignored += 1
+                message = (
+                    f"the command took {seconds:g}s; shorter than "
+                    f"{self.cfg.events.slow_seconds:g}s"
+                )
+                self.log(f"  command   {message}")
+                return {
+                    "ok": True,
+                    "ignored": True,
+                    "message": message,
+                }
+            # Every command completion, success or failure, is a yellow wave
+            # followed by a red wave; the wave hides the bar until it is done.
+            animation = AlertWave(
+                duration=3.0,
+                name=f"command:{state}",
+                group="command",
+                priority=50,
+            )
+            message = self.manager.submit(
+                animation,
+                now,
+                key=f"command:{state}",
+                gap=max(0.0, self.cfg.events.min_gap),
+            )
+
+        elif event == "notification":
+            app = args[0] if args else "notification"
+            animation = AlertWave(
+                duration=3.2,
+                name=f"notification:{app}",
+                group="notification",
+                priority=60,
+            )
+            message = self.manager.submit(
+                animation,
+                now,
+                key="notification",
+                gap=self.cfg.notifications.min_gap,
+            )
+
+        elif event == "wifi_change":
+            state = (args[0] if args else "connected").strip().lower()
+            ssid = args[1] if len(args) > 1 else ""
+            if state not in ("connected", "disconnected"):
+                state = "connected"
+            label = ssid or state
+            animation = DirectionalWave(
+                color=YELLOW,
+                duration=2.0,
+                reverse=False,
+                name=f"wifi:{state}",
+                group="notification",
+                priority=55,
+            )
+            message = self.manager.submit(
+                animation,
+                now,
+                key="wifi",
+                gap=max(1.0, float(self.cfg.notifications.min_gap)),
+            )
+            self.log(f"  wifi      {label}")
+
+        elif event == "mode":
+            target = (args[0] if args else "next").strip().lower() or "next"
+            if target in ("next", "cycle", "toggle"):
+                target = MODE_CYCLE[0]
+            if target not in MODE_CYCLE:
+                return {
+                    "ok": False,
+                    "error": f"unknown mode {target!r}; use battery",
+                }
+            if target == self.display_mode:
+                message = f"already showing {target}"
+            else:
+                self.display_mode = target
+                message = f"mode {target}"
+            self.log(f"  mode      {message}")
+
+        elif event in ("charger_plugged", "charger_unplugged"):
+            plugged = event == "charger_plugged"
+            animation = DirectionalWave(
+                color=(46, 204, 113) if plugged else (42, 142, 255),
+                duration=2.2,
+                reverse=not plugged,
+                name=f"power:{event}",
+                group="power",
+                priority=55,
+            )
+            message = self.manager.submit(
+                animation, now, key="power", gap=0.0
+            )
+
+        elif event == "fan_change":
+            side = (args[0] if args else "left").strip().lower()
+            if side in ("fan1", "left_fan", "1"):
+                side = "left"
+            elif side in ("fan2", "right_fan", "2"):
+                side = "right"
+            elif side not in ("left", "right"):
+                side = "left"
+            speed = args[1] if len(args) > 1 else "changed"
+            animation = DirectionalWave(
+                reverse=side == "right",
+                name=f"fan:{side}",
+                priority=55,
+            )
+            message = self.manager.submit(
+                animation,
+                now,
+                key=f"fan:{side}",
+                gap=max(0.4, float(self.cfg.notifications.min_gap)),
+            )
+
+        elif event == "water_due":
+            animation = AlertWave(
+                duration=2.7,
+                name="water",
+                group="notification",
+                priority=50,
+            )
+            message = self.manager.submit(
+                animation, now, key="water", gap=0.0
+            )
+
+        elif event == "water_drank":
+            self.water.mark_drank()
+            self._water_due_sent = False
+            message = "water reminder reset"
+
+        elif event == "voice":
+            if not self.cfg.voice.enabled:
+                self.stats.ignored += 1
+                return {
+                    "ok": True,
+                    "ignored": True,
+                    "message": "voice animations are disabled",
+                }
+            state = args[0] if args else "listening"
+            if state == "idle":
+                self.manager.cancel_group("voice")
+                message = "voice idle; cleared"
+            else:
+                if state == "thinking":
+                    animation = Chase(duration=self.cfg.voice.timeout)
+                elif state == "speaking":
+                    animation = Wave(duration=self.cfg.voice.timeout)
+                else:
+                    animation = VoicePulse(duration=self.cfg.voice.timeout)
+                message = self.manager.submit(
+                    animation, now, replace_group=True
+                )
+
+        elif event == "flash":
+            color = hex_to_rgb(args[0]) if args else (255, 255, 255)
+            animation = DoubleFlash(
+                color=color,
+                name="flash",
+                group="flash",
+                priority=70,
+            )
+            message = self.manager.submit(animation, now, key="flash", gap=0.0)
+
+        else:  # the protocol already rejects this; keep the sink safe
+            return {"ok": False, "error": f"unknown event {event}"}
+
+        self.log(f"  event     {event} {' '.join(args)} · {message}")
+        return {
+            "ok": True,
+            "message": message,
+            "active": self.manager.active,
+            "queue": self.manager.queue_len,
+        }
+
+    def _wifi_change(
+        self, previous: Snapshot, snapshot: Snapshot
+    ) -> tuple[str, str] | None:
+        """Return connected/disconnected (and SSID), or None for no edge."""
+        before = previous.wifi_connected
+        now = snapshot.wifi_connected
+        if before is None or now is None:
+            return None
+        if not before and now:
+            return ("connected", snapshot.wifi_ssid)
+        if before and not now:
+            return ("disconnected", "")
+        if (
+            before
+            and now
+            and previous.wifi_ssid
+            and snapshot.wifi_ssid
+            and previous.wifi_ssid != snapshot.wifi_ssid
+        ):
+            return ("connected", snapshot.wifi_ssid)
+        return None
+
+    def _fan_jump(self, snapshot: Snapshot) -> list[tuple[str, float]]:
+        """Detect a gradual ramp, and say which fan changed.
+
+        A fan that climbs 20 RPM every second never moves 120 RPM between
+        two samples, so compare it with the last reported reference and
+        report once the accumulated change is large enough. Left is fan 1
+        and right is fan 2; both can be reported in the same poll.
+        """
+        reference = self._fan_reference
+        current = (snapshot.fan_rpm, snapshot.fan2_rpm)
+        delta = float(self.cfg.events.fan_delta)
+        changes: list[tuple[str, float]] = []
+        seeded = list(reference)
+        for index, (side, before, after) in enumerate(
+            (
+                ("left", reference[0], current[0]),
+                ("right", reference[1], current[1]),
+            )
+        ):
+            if before is None:
+                # A fan missing at startup is seeded on its first reading;
+                # later changes on that side must still be detected.
+                if after is not None:
+                    seeded[index] = after
+                continue
+            if after is None:
+                # Keep the old reference while the fan is unavailable; a
+                # different speed on recovery is a real change.
+                continue
+            if abs(float(after) - float(before)) >= delta:
+                changes.append((side, float(after)))
+                seeded[index] = after
+        new_reference = (seeded[0], seeded[1])
+        if new_reference != reference:
+            self._fan_reference = new_reference
+        return changes
+
+    def _notification_from_thread(self, app: str) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        try:
+            loop.call_soon_threadsafe(self._notification_event, app)
+        except RuntimeError:
+            pass
+
+    def _notification_event(self, app: str) -> None:
+        try:
+            self.submit(Action("notification", (app,)))
+        except Exception as exc:  # noqa: BLE001 - a notification is best effort
+            self.log(f"  notify    handling {app!r} failed: {exc}")
+
+    # -- status ----------------------------------------------------------
+
+    def status(self) -> dict:
+        now = time.monotonic()
+        snapshot = self._snapshot
+        result = self._result
+        return {
+            "ok": True,
+            "name": "kbd-dashboard",
+            "version": __version__,
+            "machine": self.machine,
+            "pid": os.getpid(),
+            "uptime": round(now - self.stats.started, 1),
+            "mode": self.display_mode,
+            "modes": list(MODE_CYCLE),
+            "dry_run": self.dry_run,
+            "frame": {
+                "zones": [f"#{rgb_to_hex(zone)}" for zone in result.zones],
+                "active": result.active,
+                "alert": result.alert,
+                "brightness": int(self.cfg.color.brightness),
+            },
+            "stats": asdict(self.stats) | {"uptime": round(now - self.stats.started, 1)},
+            "sensors": {
+                "cpu_temp": _round(snapshot.cpu_temp, 1),
+                "cpu_load": _round(snapshot.cpu_load, 1),
+                "gpu_temp": _round(snapshot.gpu_temp, 1),
+                "gpu_load": _round(snapshot.gpu_load, 1),
+                "gpu_memory": _round(snapshot.gpu_memory, 1),
+                "net_down": round(snapshot.net_down),
+                "net_up": round(snapshot.net_up),
+                "net_iface": snapshot.net_iface,
+                "battery": _battery_status(
+                    snapshot.battery_percent, self.cfg.status.battery_low
+                ),
+                "plugged": snapshot.battery_plugged,
+                "wifi_connected": snapshot.wifi_connected,
+                "wifi_ssid": snapshot.wifi_ssid,
+                "wifi_iface": snapshot.wifi_iface,
+                "fan_rpm": _round(snapshot.fan_rpm, 0),
+                "fan2_rpm": _round(snapshot.fan2_rpm, 0),
+                "fan_label": snapshot.fan_label,
+            },
+            "typing": self.hub.typing.facts(),
+            "water": self.water.status(now=time.time()),
+            "base": {"color": rgb_to_hex(self.base[0])},
+            "events": {
+                "active": self.manager.active,
+                "queue": self.manager.queue_len,
+                "slow_seconds": float(self.cfg.events.slow_seconds),
+            },
+            "output": {
+                "name": self.output.name,
+                "description": self.output.description,
+                "writes": int(self.stats.writes),
+            },
+            "notifications": self.notifications.facts(),
+            "server": {
+                "socket": str(self.server.path),
+                "http": self.server.url,
+                "pid": os.getpid(),
+            },
+        }
+
+    # -- write -----------------------------------------------------------
+
+    def _log_sink(self, now: float, message: str) -> None:
+        if now - self._sink_log_at < 5.0:
+            return
+        self._sink_log_at = now
+        self.log(f"  output    {message}")
+
+    def _write(self, now: float, result: FrameResult) -> None:
+        if now < self._sink_ready_at:
+            self.stats.skipped += 1
+            return
+        brightness = int(self.cfg.color.brightness)
+        zones = result.zones
+        minimum = int(self.cfg.color.min_delta)
+        changed = self._last_zones is None or brightness != self._last_brightness
+        if not changed and self._last_zones is not None:
+            for zone, previous in zip(zones, self._last_zones):
+                if max(
+                    abs(int(a) - int(b)) for a, b in zip(zone, previous)
+                ) >= minimum:
+                    changed = True
+                    break
+        due = now - self._last_write >= 1.0 / max(
+            1.0, float(self.cfg.color.max_writes_per_sec)
+        )
+        keepalive = now - self._last_write >= float(self.cfg.color.keepalive)
+        if not ((changed and due) or keepalive):
+            self.stats.skipped += 1
+            return
+        try:
+            self.output.write(zones, brightness, 0.0, force=keepalive)
+        except Exception as exc:  # noqa: BLE001 - back off, never die here
+            self.stats.errors += 1
+            self._sink_failures += 1
+            delay = min(30.0, 2.0 ** min(self._sink_failures, 5))
+            self._sink_ready_at = now + delay
+            self._log_sink(now, f"{exc}; retrying in {delay:.0f}s")
+            return
+        self._sink_failures = 0
+        self._sink_ready_at = 0.0
+        self._last_write = now
+        self._last_zones = list(zones)
+        self._last_brightness = brightness
+        self.stats.writes += 1
+
+    # -- loops -----------------------------------------------------------
+
+    async def _frame_loop(self) -> None:
+        period = 1.0 / max(5.0, float(self.cfg.dashboard.fps))
+        next_tick = time.monotonic()
+        while not self._stop.is_set():
+            now = time.monotonic()
+            snapshot = self._snapshot
+            result = self.compositor.render(
+                now, snapshot, self.base, mode=self.display_mode
+            )
+            self._result = result
+            self.stats.frames += 1
+            self._write(now, result)
+            next_tick += period
+            delay = next_tick - time.monotonic()
+            if delay > 0.0:
+                await asyncio.sleep(delay)
+            else:
+                next_tick = time.monotonic()
+
+    async def _sensor_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                snapshot = await asyncio.to_thread(self.hub.poll, time.monotonic())
+            except Exception as exc:  # noqa: BLE001 - keep the dashboard alive
+                self.stats.errors += 1
+                if time.monotonic() - self._sensor_log_at > 10.0:
+                    self._sensor_log_at = time.monotonic()
+                    self.log(f"  sensors   poll failed: {exc}")
+                await asyncio.sleep(2.0)
+                continue
+            previous = self._snapshot
+            self._snapshot = snapshot
+            self.stats.sensor_polls += 1
+            if (
+                previous.battery_plugged is False
+                and snapshot.battery_plugged is True
+            ):
+                self.submit(Action("charger_plugged"))
+            elif (
+                previous.battery_plugged is True
+                and snapshot.battery_plugged is False
+            ):
+                self.submit(Action("charger_unplugged"))
+            for side, speed in self._fan_jump(snapshot):
+                self.submit(Action("fan_change", (side, f"{speed:.0f}")))
+            wifi_change = self._wifi_change(previous, snapshot)
+            if wifi_change is not None:
+                self.submit(Action("wifi_change", wifi_change))
+            low = snapshot.is_battery_low(self.cfg.status.battery_low)
+            if low and not self._battery_logged:
+                self._battery_logged = True
+                self.log(
+                    "  battery   below 10% on battery; the keyboard breathes blue"
+                )
+            elif not low:
+                self._battery_logged = False
+            if self.water.due() and not self._water_due_sent:
+                self._water_due_sent = True
+                self.submit(Action("water_due"))
+                self.log("  water     reminder is due; yellow then red wave")
+            elif not self.water.due():
+                self._water_due_sent = False
+            if not self.dry_run:
+                competitor = competing_ambient_keys()
+                if competitor:
+                    if not self._competing_logged:
+                        self._competing_logged = True
+                        self.log(
+                            f"  output    ambient-keys appeared ({competitor}); "
+                            "stopping so two writers do not blink the keyboard"
+                        )
+                    self._stop.set()
+                    return
+            await asyncio.sleep(1.0)
+
+    async def _stop_after(self, seconds: float) -> None:
+        await asyncio.sleep(max(0.0, float(seconds)))
+        self._stop.set()
+
+    # -- lifecycle -------------------------------------------------------
+
+    def _install_signals(self) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(signum, self._stop.set)
+                self._signals.append(signum)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass
+
+    def _remove_signals(self) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        for signum in self._signals:
+            try:
+                loop.remove_signal_handler(signum)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass
+        self._signals = []
+
+    def _banner(self) -> None:
+        self.say(f"kbd-dashboard {__version__} · {self.machine}")
+        if self.dry_run:
+            self.say("  mode      dry run · the hardware is never touched")
+        self.say(
+            f"  status    left cpu-hot · gpu-hot right · "
+            f"{self.cfg.dashboard.fps:g} fps"
+        )
+        self.say("  mode      battery bar only · Wi-Fi is a connection wave")
+        if self.server.url:
+            self.say(f"  control   {self.server.url}ui · status and waves")
+        else:
+            self.say("  control   kbd-dashboard status")
+        self.say(
+            f"  base      {self.cfg.color.base} · static · no screen capture"
+        )
+        self.say(
+            f"  output    {self.output.name} · 4 zones · brightness "
+            f"{int(self.cfg.color.brightness)}"
+        )
+        where = str(self.server.path)
+        if self.server.url:
+            where += f" · {self.server.url}"
+        self.say(f"  events    {where}")
+        typing = self.hub.typing
+        if typing.path:
+            self.say(
+                f"  typing    {typing.path} · "
+                f"{self.cfg.typing.full_speed:g} keys/s = full heat"
+            )
+        elif typing.error:
+            self.say(f"  typing    off · {typing.error}")
+        if self.cfg.notifications.enabled:
+            self.say(
+                "  notify    dbus-monitor · yellow then red wave for every app"
+            )
+        self.say("  stop      Ctrl+C")
+        if self._deadline is not None:
+            self.say(
+                f"  duration  {max(0.0, self._deadline - time.monotonic()):.0f}s"
+            )
+
+    def _summary(self) -> None:
+        stats = self.stats
+        self.say(
+            f"  stopped   {stats.frames} frames · {stats.writes} writes · "
+            f"{stats.events} events"
+        )
+        if stats.errors:
+            self.say(f"  errors    {stats.errors} (see the log above)")
+
+    async def run(self, duration: float | None = None) -> int:
+        self._loop = asyncio.get_running_loop()
+        if duration is not None and float(duration) > 0.0:
+            self._deadline = time.monotonic() + float(duration)
+        lease: OutputLease | None = None
+        try:
+            if not self.dry_run:
+                competitor = competing_ambient_keys()
+                if competitor:
+                    raise OutputBusy(
+                        "ambient-keys is also running ("
+                        f"{competitor}); stop it first, because two writers "
+                        "produce continuous blinking"
+                    )
+                lease = OutputLease().acquire()
+            self.output.open()
+            self.hub.start()
+            self.notifications.start()
+            await self.server.start()
+            self._banner()
+            self._install_signals()
+            tasks = [
+                asyncio.create_task(self._frame_loop(), name="kbd-frames"),
+                asyncio.create_task(self._sensor_loop(), name="kbd-sensors"),
+            ]
+            if duration is not None and float(duration) > 0.0:
+                tasks.append(
+                    asyncio.create_task(
+                        self._stop_after(float(duration)), name="kbd-duration"
+                    )
+                )
+            try:
+                done, pending = await asyncio.wait(
+                    tasks, return_when=asyncio.FIRST_EXCEPTION
+                )
+                for task in done:
+                    task.result()
+            finally:
+                self._stop.set()
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                self._remove_signals()
+        finally:
+            self.notifications.stop()
+            self.hub.stop()
+            await self.server.stop()
+            self.output.close()
+            if lease is not None:
+                lease.release()
+            self._summary()
+        return 0
+
+
+def _round(value: float | None, digits: int = 0) -> float | None:
+    return None if value is None else round(float(value), digits)
+
+
+__all__ = ["Dashboard", "Stats"]
