@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from . import arbiter
 from .capture.base import CaptureRefused, FrameSource, SourceError, wait_for_frame
 from .color import RGB, Analyzer, Smoother
 from .config import Config
@@ -68,6 +69,12 @@ class Engine:
         self._idle_brightness = -1
         self._idle_published = False
         self._target_zones: list[RGB] | None = None
+        #: Set when kbd-dashboard preempted us; the next write must bypass
+        #: the sink's payload dedupe so the screen comes back immediately.
+        self._lease_blocked = False
+        self._lease_granted = False
+        self._force_frame = False
+        self._idle_at = 0.0
 
     # -- lifecycle ------------------------------------------------------
 
@@ -104,16 +111,53 @@ class Engine:
 
     # -- output ---------------------------------------------------------
 
+    def _claim(self, now: float) -> bool:
+        """Ask the shared lease whether ambient-keys owns the keyboard.
+
+        Called every loop, even when the screen has not changed, so a lease
+        blocked by a dashboard alert is noticed the moment it is released.
+        """
+        disabled = self.control is not None and not self.control.enabled
+        priority = (
+            arbiter.PRIORITY_AMBIENT_OFF
+            if disabled
+            else arbiter.PRIORITY_AMBIENT
+        )
+        lease = arbiter.claim(
+            arbiter.OWNER_AMBIENT,
+            priority,
+            "off" if disabled else "screen",
+            ttl=arbiter.TTL,
+            now=now,
+        )
+        granted = arbiter.granted(lease, arbiter.OWNER_AMBIENT)
+        self._lease_granted = granted
+        if not granted:
+            self._lease_blocked = True
+            return False
+        if self._lease_blocked:
+            # The dashboard has just handed the keyboard back. Repaint even
+            # if the screen has not changed since the alert.
+            self._lease_blocked = False
+            self._force_frame = True
+        return True
+
     def _emit(
         self, zones: list[RGB], level: float, now: float, force: bool = False
     ) -> bool:
         """Write one frame to the keyboard, backing off if the device is sick."""
-        if now < self._sink_ready_at:
+        if now < self._sink_ready_at or not self._lease_granted:
+            self.stats.skipped += 1
             return False
         brightness = self._desired_brightness()
         self.stats.brightness = int(brightness)
         try:
-            self.sink.write(zones, int(brightness), level, force=force)
+            self.sink.write(
+                zones,
+                int(brightness),
+                level,
+                force=force or self._force_frame,
+            )
         except SinkError as exc:
             self.stats.sink_errors += 1
             self._sink_failures += 1
@@ -124,6 +168,7 @@ class Engine:
                 self.log(f"keyboard write failed ({exc}); retrying in {delay:.0f}s")
             return False
         self._sink_failures = 0
+        self._force_frame = False
         self.stats.writes += 1
         return True
 
@@ -140,6 +185,8 @@ class Engine:
         key press before the first frame would change the page without touching
         the keyboard. The idle colour keeps both in step.
         """
+        if not self._claim(now):
+            return
         if self.control is not None and not self.control.enabled:
             if not self._off_sent and self._emit([(0, 0, 0)] * 4, 0.0, now, force=True):
                 self._off_sent = True
@@ -147,10 +194,17 @@ class Engine:
             return
         self._off_sent = False
         brightness = self._desired_brightness()
-        if brightness != self._idle_brightness:
+        # Repaint the idle now and then while the first screen frame is still
+        # missing: the dashboard may have written its last bar just as this
+        # process took the lease, and the mimic does not get another frame
+        # on a static desktop to correct it.
+        keepalive = float(getattr(self.cfg.color, "keepalive", 3.0))
+        refresh = now - self._idle_at >= keepalive
+        if self._force_frame or refresh or brightness != self._idle_brightness:
             if self._emit([IDLE_ZONE] * 4, 0.0, now, force=True):
                 self._idle_brightness = brightness
                 self._idle_published = False
+                self._idle_at = now
         if self.monitor is not None and not self._idle_published:
             # The keys are amber right now; the page has to show that instead
             # of black while it waits for the first screen frame.
@@ -234,6 +288,7 @@ class Engine:
                     startup = 180.0 if self.source.name == "portal" else 20.0
             return 0
         finally:
+            arbiter.release(arbiter.OWNER_AMBIENT)
             try:
                 self.source.close()
             except Exception:  # noqa: BLE001
@@ -268,6 +323,13 @@ class Engine:
                 # The loop is alive whether it is lit, switched off or waiting
                 # for a frame; "stale" must mean stopped, nothing else.
                 self.monitor.heartbeat(self.stats)
+
+            if not self._claim(now):
+                # A dashboard alert or hot end owns the keyboard. Keep
+                # capturing later; do not write anything until it is back.
+                self.stats.skipped += 1
+                next_tick = self._pace(next_tick, period)
+                continue
 
             if self.control is not None and not self.control.enabled:
                 # Switched off with the key or the button: dark the keyboard
@@ -320,7 +382,9 @@ class Engine:
                 brightness = self._desired_brightness()
                 changed = last_zones is not None and brightness != last_brightness
                 refresh = now - last_write >= keepalive
-                if last_zones is not None and (changed or refresh or moved):
+                if last_zones is not None and (
+                    changed or refresh or moved or self._force_frame
+                ):
                     # The keepalive has to bypass the sink's payload dedupe:
                     # the firmware or another tool may have changed the
                     # keyboard since the last identical frame.
@@ -365,8 +429,13 @@ class Engine:
                 due = now - last_write >= min_interval
                 refresh = now - last_write >= keepalive
                 wrote = False
-                if (dirty and due) or refresh:
-                    if self._emit(zones, analysis.level, now, force=refresh):
+                if (dirty and due) or refresh or self._force_frame:
+                    if self._emit(
+                        zones,
+                        analysis.level,
+                        now,
+                        force=refresh or self._force_frame,
+                    ):
                         last_write = now
                         last_zones = zones
                         last_brightness = self.stats.brightness
