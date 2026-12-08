@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Deck">
+  <meta name="theme-color" content="#07090d">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+  <title>ipad deck</title>
+</head>
+<body>
+  <div id="app" class="app" data-view="loading" data-idle="awake">
+
+    <header class="bar">
+      <div class="identity">
+        <span class="led" id="led" data-state="off" aria-hidden="true"></span>
+        <span class="wordmark">ipad<span>deck</span></span>
+        <span class="host" id="host"></span>
+      </div>
+      <nav class="tabs" id="tabs" aria-label="Deck pages"></nav>
+      <div class="meters" id="meters"></div>
+    </header>
+
+    <main class="stage" id="stage">
+      <section class="grid" id="grid" aria-label="Deck keys"></section>
+
+      <section class="pair" id="pair" hidden>
+        <div class="pair-card">
+          <p class="eyebrow">new ipad</p>
+          <h1>Type the code from the laptop</h1>
+          <p class="pair-note">
+            Run <code>ipad-deck pair</code> on the laptop, or read the six characters
+            printed where the deck started.
+          </p>
+          <form id="pair-form" novalidate>
+            <input id="pair-code" inputmode="latin" autocomplete="one-time-code"
+                   autocapitalize="characters" autocorrect="off" spellcheck="false"
+                   maxlength="12" placeholder="ABC123" aria-label="Pairing code">
+            <button type="submit" id="pair-submit">Pair</button>
+          </form>
+          <p class="pair-error" id="pair-error" role="alert"></p>
+          <button type="button" class="ghost" id="pair-retry" hidden>Try again</button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span class="foot-note" id="foot-note">swipe to change pages</span>
+      <span class="build" id="build"></span>
+    </footer>
+
+    <div class="dim" id="dim" aria-hidden="true">
+      <div class="dim-clock" id="dim-clock">--:--</div>
+      <div class="dim-date" id="dim-date"></div>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
