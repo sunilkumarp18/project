@@ -9,9 +9,10 @@ wave in their direction. Command completion, desktop notifications and the
 water reminder send a yellow wave followed by red. Every event wave turns
 the whole keyboard dark first, sweeps across it, and then the idle layer
 returns unchanged; the assistant's speaking wave hides it too, and
-`voice idle` brings it back. The battery bar is blue in every state; green
-is reserved for a completed charge, whose single centre-out ripple hands the
-idle layer to the Open-Meteo weather tint, and for the charger/face waves.
+`voice idle` brings it back. The battery bar is blue on battery and green
+while the charger is plugged in (its fill is the charge level); green also
+marks a completed charge's single centre-out ripple, the charger wave and
+face success.
 While `ambient-keys` is on, the screen mimic owns the keyboard at idle; the
 dashboard takes it back only for these alerts and a hot end, then hands it
 over again.
@@ -68,14 +69,13 @@ Why each missing package is not a problem:
 
 The keyboard has four physical zones and one firmware brightness. There is
 no Wi-Fi strength bar and no four-zone display mode; the normal layer is a
-left-to-right battery bar, replaced by the weather tint while plugged at 100%
-after a full charge.
+left-to-right battery bar.
 
 | State | The whole keyboard |
 | --- | --- |
 | normal | a blue battery bar filled from the left over a dim blue base |
-| full charge (100%, plugged) | one slow green ripple from the middle out, then the weather idle tint |
-| weather idle | cold blue or warm orange; a slow flicker in rain; a yellow/white flash before a thunderstorm |
+| charging | the same bar in green, its length following the charge |
+| full charge (100%, plugged) | one slow green ripple from the middle out |
 | while `ambient-keys` is on | the screen mimic owns the keyboard; the dashboard takes it over only for alerts and heat |
 | sudo or recursive delete | all four zones blink red three times slowly, then the layer underneath resumes |
 | face scan (CLI) | a white chase while scanning, a green wave on success, two slow red bursts on failure |
@@ -94,24 +94,18 @@ the band.
 
 A bar fills from the left and dims from the right to the left: 25% lights
 only the first zone, 30–35% lights only part of the second, 50% lights the
-first two fully, and the unfilled zones keep the base colour. On battery the
-bar is blue in every battery state. At 10% or above the bar is normal; on
-battery, strictly below 10% one yellow/red wave fires and the whole keyboard
-then breathes bright blue, so a very low battery is visible everywhere.
-Plugging the charger in stops that breathing at once and the blue bar comes
-back. Green is reserved for
-the charger-plugged wave, a completed charge's ripple and face success.
-CPU/GPU heat has the final visual word: a hot left side or right side stays
-red over the blue warning.
+first two fully, and the unfilled zones keep the base colour. The bar is blue
+on battery and green while the charger is plugged in; its length is the
+charge level. At 10% or above the bar is normal; on battery, strictly below
+10% one yellow/red wave fires and the whole keyboard then breathes bright
+blue, so a very low battery is visible everywhere. Plugging the charger in
+stops that breathing at once and the green bar comes back. The
+charger-plugged wave, a completed charge's ripple and face success are green
+too. CPU/GPU heat has the final visual word: a hot left side or right side
+stays red over the blue warning.
 
 When the charger is plugged and the level first reaches 100%, one slow
-green ripple travels from the middle out. The idle layer then becomes the
-current weather from Open-Meteo (no API key): cold temperatures tint it
-blue, warm ones orange, rain adds a slow flicker and a thunderstorm gets a
-brief yellow/white flash. The location is found by keyless IP geolocation
-once a day, or set `weather.latitude`/`weather.longitude`; the last good
-reading survives a network failure. This tint is used only while plugged at
-100%; unplugging returns to the battery bar.
+green ripple travels from the middle out, then the green charging bar resumes.
 
 CPU heat is always the left end and GPU heat is always the right end,
 independently, and both can breathe red at once. A fan change of at least
@@ -137,7 +131,7 @@ fan/charger edge, low battery or hot end claims a higher-priority lease and
 takes over; when it ends the dashboard drops its lease and the mimic
 repaints the screen colour. `lightOff` stops the mimic only, so the
 dashboard's idle layer returns within a second without restarting it: the
-blue battery bar, or the weather tint after a full charge.
+battery bar.
 
 ## Quick start
 
@@ -153,7 +147,7 @@ For a copy-pasteable end-to-end test sheet, including the mock journal lines
 for sudo and face results, see [MANUAL_TESTING.md](MANUAL_TESTING.md).
 
 There is **no screen-sharing dialog** and no portal permission step. The
-default base is a dim blue, so the idle keyboard reads as a blue battery
+default base is a dim blue, so the idle keyboard reads as a battery
 bar; the keyboard changes when a status threshold, event, alert or typing
 heat adds a colour. Set `color.base` to `#000000` if you want it dark at
 idle.
@@ -242,9 +236,8 @@ waiting, plays the highest priority first and preempts a lower priority
 event with a higher one. A notification therefore interrupts a build wave.
 Repeated notifications are throttled by `notifications.min_gap`.
 
-The persistent layers are the battery bar, the weather tint while plugged at
-100% after a full charge, and the on-battery below-10% bright-blue
-breathing; CPU/GPU heat can breathe red over them. Wi-Fi connection, fan
+The persistent layers are the battery bar and the on-battery below-10%
+bright-blue breathing; CPU/GPU heat can breathe red over them. Wi-Fi connection, fan
 speed, charger, command completion, desktop notification and water reminders
 are all waves that expire back to the current idle layer. The assistant's
 speaking wave hides it too; `voice idle` brings it back.
@@ -330,10 +323,12 @@ dbus-send --session --print-reply --dest=org.freedesktop.DBus \
 ### Battery and water
 
 `psutil.sensors_battery()` reports the level and whether the charger is
-plugged. The bar is blue in every battery state; charging is shown in
-`status` and by the green plug-in wave, not by a green bar. On battery,
-strictly below `status.battery_low` (10%) the whole keyboard slowly breathes bright blue after one yellow/red notification wave;
-plugging the charger in stops the breathing at once and the blue bar comes
+plugged. The bar is green while the charger is plugged in and blue on
+battery, so the colour says charging and the length says how much; green
+means the charger is connected, not that current is flowing. On
+battery, strictly below `status.battery_low` (10%) the whole keyboard
+slowly breathes bright blue after one yellow/red notification wave;
+plugging the charger in stops the breathing at once and the green bar comes
 back, even at 9%. At 10% and above
 the normal bar is shown. CPU/GPU heat has
 precedence over the low-battery layer and keeps the hot side red. A
@@ -412,7 +407,7 @@ says exactly what is missing. Typing heat can be set to `enabled = false`.
 ```text
 static base colour ──────┐
 typing heat (evdev)     ─┤
-battery / weather idle  ─┼─▶ layers ─▶ fader ─▶ waves ─▶ 4 colours @30 fps
+battery bar             ─┼─▶ layers ─▶ fader ─▶ waves ─▶ 4 colours @30 fps
 CPU left / GPU right    ─┤                (glide)  (hide bar)     │
 command / notification  ─┘                                      ▼
                                                     per_zone_mode sysfs
@@ -461,7 +456,7 @@ including the absence of any screen-capture setting. The ones worth touching:
 
 | Setting | Default | Why |
 | --- | --- | --- |
-| `color.base` | `#0a2140` | steady dim blue base, so the idle bar reads blue; set `#000000` for dark |
+| `color.base` | `#0a2140` | steady dim blue base behind the bar; set `#000000` for dark |
 | `color.brightness` | `100` | the firmware level; per-zone intensity lives in the colours |
 | `color.keepalive` | `3` | how often an unchanged frame is re-asserted |
 | `status.cpu_hot` / `gpu_hot` | `85` / `83` | breathe red on the left / right end |
@@ -473,8 +468,6 @@ including the absence of any screen-capture setting. The ones worth touching:
 | `events.fan_delta` | `120` | accumulated fan RPM change for one purple wave |
 | `water.interval` | `45` | minutes between water reminders |
 | `typing.heat` | `0.4` | maximum warmth of the typing glow |
-| `weather.refresh_seconds` | `900` | how often Open-Meteo is asked again |
-| `weather.latitude` / `longitude` | `0` / `0` | set both to skip IP geolocation |
 | `watch.enabled` | `true` | journal feedback for sudo and Howdy results |
 | `watch.face_timeout` | `12` | how long the white chase runs without a result |
 | `dashboard.fps` | `30` | composite rate; hardware writes are capped separately |

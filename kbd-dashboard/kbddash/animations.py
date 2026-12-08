@@ -23,7 +23,6 @@ GREEN = (46, 220, 112)
 CHARGE_GREEN = (60, 240, 130)
 YELLOW = (255, 205, 32)
 RED = (255, 63, 54)
-POWER_GREEN = (60, 240, 130)
 WHITE = (245, 245, 255)
 PURPLE = (168, 84, 255)
 SPEAKING = (150, 190, 255)
@@ -274,34 +273,6 @@ class DangerBlink(Animation):
         return [(self.color, alpha * 0.95)] * 4
 
 
-class WeatherFlash(Animation):
-    """A brief yellow then white flash before a thunderstorm idle."""
-
-    exclusive = True
-
-    def __init__(
-        self,
-        duration: float = 1.2,
-        name: str = "weather:thunder",
-        group: str = "weather",
-        # Below the full-charge Ripple (65): the requested single green ripple
-        # plays first, then the flash, then the storm tint.
-        priority: int = 60,
-    ) -> None:
-        super().__init__(duration, YELLOW, name=name, group=group, priority=priority)
-
-    def render(self, now: float) -> list[Pixel]:
-        progress = clamp(self.elapsed(now) / self.duration)
-        if progress < 0.45:
-            color = YELLOW
-            phase = progress / 0.45
-        else:
-            color = WHITE
-            phase = (progress - 0.45) / 0.55
-        alpha = math.sin(math.pi * clamp(phase)) ** 2
-        return [(color, alpha * 0.95)] * 4
-
-
 class DirectionalWave(Animation):
     """A fan, Wi-Fi or charger wave; reverse=True travels right to left.
 
@@ -340,7 +311,7 @@ class Pulse(Animation):
 
     def __init__(
         self,
-        color: RGB = POWER_GREEN,
+        color: RGB = CHARGE_GREEN,
         duration: float = 0.9,
         name: str = "power:plugged",
         group: str = "power",

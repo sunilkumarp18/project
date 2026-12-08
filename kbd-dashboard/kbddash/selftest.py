@@ -30,7 +30,6 @@ from .animations import (
     Sweep,
     VoicePulse,
     Wave,
-    WeatherFlash,
     GREEN,
     RED,
     WHITE,
@@ -45,7 +44,6 @@ from .config import (
     ConfigError,
     TypingConfig,
     WaterConfig,
-    WeatherConfig,
     load,
 )
 from .hooks import apply as apply_hook
@@ -78,16 +76,6 @@ from .sensors import (
 from .state import WaterTracker
 from .voicelog import parse_line as parse_voice_line
 from .watcher import parse_line as parse_journal_line
-from .weather import (
-    Weather,
-    WeatherWatcher,
-    base_color,
-    flicker,
-    kind_for,
-    parse_current,
-    parse_location,
-    tint,
-)
 
 
 def run(cfg: Config, out=print) -> int:
@@ -516,8 +504,8 @@ def run(cfg: Config, out=print) -> int:
           str(quarter.zones))
 
     charging = composed(Snapshot(battery_percent=55.0, battery_plugged=True))
-    check("charging shows the same blue bar",
-          charging.zones[0][2] > charging.zones[0][1]
+    check("charging shows the green bar",
+          charging.zones[0] == (46, 220, 112)
           and charging.zones[1] != base[1]
           and charging.zones[2] != base[2]
           and charging.zones[3] == base[3],
@@ -560,16 +548,16 @@ def run(cfg: Config, out=print) -> int:
         swings.append(frame.zones[0][2])
     for step in range(200):
         settled = switcher.render(1.0 + (80 + step) / 30.0, on_charging, base)
-    check("plugging in stops the breath and the blue bar settles",
+    check("plugging in stops the breath and the green bar settles",
           max(swings) - min(swings) > 120
-          and settled.zones[0] == (42, 142, 255)
+          and settled.zones[0] == (46, 220, 112)
           and settled.alert == "charging",
           f"{min(swings)}..{max(swings)} {settled.zones[0]}")
     low_charging = composed(
         Snapshot(battery_percent=5.0, battery_plugged=True)
     )
-    check("below 10% while charging stops the breath for the blue bar",
-          low_charging.zones[0][2] > low_charging.zones[0][1]
+    check("below 10% while charging stops the breath for the green bar",
+          low_charging.zones[0][1] > low_charging.zones[0][2]
           and low_charging.zones[1] == base[1]
           and low_charging.zones[2] == base[2]
           and low_charging.zones[3] == base[3]
@@ -749,28 +737,6 @@ def run(cfg: Config, out=print) -> int:
           and any(color == WHITE and alpha > 0.1
                   for color, alpha in face_chase.render(0.4)),
           str(face_chase.render(0.4)))
-    thunder = WeatherFlash(duration=1.0)
-    thunder.begin(0.0)
-    check("a thunder warning flashes yellow then white",
-          thunder.render(0.15)[0][0] == YELLOW
-          and thunder.render(0.8)[0][0] == WHITE,
-          f"{thunder.render(0.15)[0]} {thunder.render(0.8)[0]}")
-    check("the thunder flash waits for the full-charge ripple",
-          WeatherFlash().priority < Ripple().priority,
-          f"{WeatherFlash().priority} < {Ripple().priority}")
-    queued = AnimationManager()
-    queued.submit(Ripple(duration=1.0), 0.0)
-    queued.submit(WeatherFlash(duration=1.0), 0.0)
-    check("a thunder flash queues behind the charge ripple",
-          queued.current is not None
-          and queued.current.name.startswith("charge")
-          and queued.queue_len == 1,
-          f"{queued.active} queued {queued.queue_len}")
-    queued.update(1.05)
-    check("the queued flash plays after the ripple",
-          queued.current is not None
-          and queued.current.name == "weather:thunder",
-          queued.active)
 
     wifi = object.__new__(Dashboard)
     check("a new Wi-Fi association reports connected",
@@ -852,7 +818,7 @@ def run(cfg: Config, out=print) -> int:
           and plugged_wave is not None
           and plugged_wave.name == "power:charger_plugged"
           and plugged_wave.exclusive
-          and plugged_wave.color == (46, 204, 113)
+          and plugged_wave.color == GREEN
           and all(alpha == 0.0 for _, alpha in plugged_wave.render(
               plugged_wave.start_at)),
           str(plugged_reply))
@@ -939,17 +905,7 @@ def run(cfg: Config, out=print) -> int:
               Snapshot(battery_percent=99.0, battery_plugged=False),
               Snapshot(battery_percent=100.0, battery_plugged=False),
           ))
-    weather_frame = Compositor(modes, AnimationManager()).render(
-        1.0,
-        Snapshot(battery_percent=100.0, battery_plugged=True),
-        [(0, 0, 0)] * 4,
-        weather=[(20, 60, 150)] * 4,
-    )
-    check("the weather idle replaces the battery bar",
-          weather_frame.mode == "weather"
-          and weather_frame.alert == "weather idle"
-          and weather_frame.zones == [(20, 60, 150)] * 4,
-          str(weather_frame))
+
     mimic = Compositor(modes, AnimationManager()).render(
         1.0,
         Snapshot(cpu_temp=90.0),
@@ -1117,33 +1073,7 @@ def run(cfg: Config, out=print) -> int:
             else:
                 os.environ["XDG_RUNTIME_DIR"] = previous_runtime
 
-    section("weather idle")
-    payload = {
-        "current": {
-            "temperature_2m": 2.0,
-            "weather_code": 3,
-            "is_day": 1,
-            "precipitation": 0.0,
-            "wind_speed_10m": 5.0,
-        }
-    }
-    weather = parse_current(payload, 50.9, 8.0, "Siegen", now=1.0)
-    check("Open-Meteo's current block parses",
-          weather.temperature == 2.0 and weather.kind == "clouds",
-          str(weather.facts()))
-    cold = base_color(Weather(temperature=0.0, code=0))
-    warm = base_color(Weather(temperature=28.0, code=0))
-    check("cold weather is blue and warm weather is orange",
-          cold[2] > cold[0] and warm[0] > warm[2], f"{cold} {warm}")
-    rain = Weather(temperature=10.0, code=61)
-    values = [tint(rain, second)[0][1] for second in (0.0, 1.2, 2.4, 3.6)]
-    check("rain flickers slowly", max(values) - min(values) > 10, str(values))
-    check("the WMO codes map to rain, snow and thunder",
-          kind_for(61) == "rain"
-          and kind_for(71) == "snow"
-          and kind_for(95) == "thunder")
-    check("a weather flicker stays in range",
-          0.0 < flicker(rain, 1.0) <= 1.0)
+    section("ambient process scan")
     from .system import _ambient_run
 
     check("the ambient process scan matches the real engine only",
@@ -1153,46 +1083,6 @@ def run(cfg: Config, out=print) -> int:
           and not _ambient_run(["python3", "./ambient-keys", "selftest"])
           and not _ambient_run(["vim", "ambient-keys", "run"])
           and not _ambient_run(["systemctl", "--user", "start", "ambient-keys"]))
-    check("geolocation parses both services",
-          parse_location({"latitude": "50.9", "longitude": "8.0", "city": "Siegen"})
-          == (50.9, 8.0, "Siegen")
-          and parse_location({"lat": 50.9, "lon": 8.0})[0] == 50.9)
-    try:
-        parse_current({"current": {"temperature_2m": "warm"}}, 0, 0)
-        raised = False
-    except ValueError:
-        raised = True
-    check("a malformed weather payload is refused", raised)
-    with tempfile.TemporaryDirectory() as folder:
-        previous_state = os.environ.get("XDG_STATE_HOME")
-        os.environ["XDG_STATE_HOME"] = folder
-        try:
-            cache = WeatherWatcher(WeatherConfig())
-            cache.weather = Weather(
-                temperature=3.0, code=3, place="Siegen"
-            )
-            cache._save_location(50.9, 8.0, "Siegen")
-            cache.save()
-            stored = json.loads(
-                (Path(folder) / "kbd-dashboard" / "weather.json").read_text(
-                    encoding="utf-8"
-                )
-            )
-            check("the weather cache keeps the geolocation",
-                  stored.get("location", {}).get("place") == "Siegen"
-                  and stored.get("weather", {}).get("temperature") == 3.0,
-                  str(stored))
-            restarted = WeatherWatcher(WeatherConfig())
-            restarted.load()
-            check("the weather cache reloads",
-                  restarted.weather is not None
-                  and restarted.weather.code == 3)
-        finally:
-            if previous_state is None:
-                os.environ.pop("XDG_STATE_HOME", None)
-            else:
-                os.environ["XDG_STATE_HOME"] = previous_state
-
     section("journal watch")
     check("a Howdy approval is a face success",
           parse_journal_line(

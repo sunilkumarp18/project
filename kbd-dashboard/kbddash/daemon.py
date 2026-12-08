@@ -1,12 +1,11 @@
 """The one daemon: sensors in, layers merged, one keyboard out.
 
 A fixed 30 fps loop composites the static base colour, the typing glow, the
-battery bar or weather idle, the hot CPU/GPU ends and the temporary event
-wave. It never captures or requests the screen. When ambient-keys is on, the
-dashboard yields the shared keyboard at idle and preempts it only for alerts
-and heat. Writes are capped and deduplicated; a write error backs off instead
-of killing the dashboard, while a missing keyboard at startup is a real
-error.
+battery bar, the hot CPU/GPU ends and the temporary event wave. It never
+captures or requests the screen. When ambient-keys is on, the dashboard
+yields the shared keyboard at idle and preempts it only for alerts and heat.
+Writes are capped and deduplicated; a write error backs off instead of
+killing the dashboard, while a missing keyboard at startup is a real error.
 """
 
 from __future__ import annotations
@@ -30,12 +29,16 @@ from .animations import (
     Ripple,
     VoicePulse,
     Wave,
-    WeatherFlash,
     GREEN,
     YELLOW,
 )
 from .color import hex_to_rgb, rgb_to_hex
-from .compositor import MODE_CYCLE, Compositor, FrameResult
+from .compositor import (
+    BATTERY_DISCHARGING,
+    MODE_CYCLE,
+    Compositor,
+    FrameResult,
+)
 from .config import Config
 from .notifications import NotificationWatcher
 from .output import OutputLease, build as build_output, read_zones
@@ -45,7 +48,6 @@ from .server import EventServer
 from .state import WaterTracker
 from .system import competing_ambient_keys, machine_label
 from .watcher import JournalWatcher
-from .weather import Weather, WeatherWatcher, tint
 
 #: Frame, event and write counters reported by status.
 @dataclass
@@ -120,9 +122,6 @@ class Dashboard:
         self.notifications = NotificationWatcher(
             cfg.notifications.enabled, self._notification_from_thread, self.log
         )
-        self.weather = WeatherWatcher(
-            cfg.weather, self._weather_from_thread, self.log
-        )
         self.journal = JournalWatcher(
             cfg.watch.enabled,
             self._journal_from_thread,
@@ -162,9 +161,6 @@ class Dashboard:
         self._ambient_process = ""
         self._yielded_write = False
         self._had_override = False
-        self._weather_value: Weather | None = None
-        self._weather_idle = False
-        self._last_weather_kind = ""
         self._last_full_wave = -1e9
         self._journal_sudo_at = -1e9
 
@@ -271,7 +267,7 @@ class Dashboard:
         elif event in ("charger_plugged", "charger_unplugged"):
             plugged = event == "charger_plugged"
             animation = DirectionalWave(
-                color=(46, 204, 113) if plugged else (42, 142, 255),
+                color=GREEN if plugged else BATTERY_DISCHARGING,
                 duration=2.2,
                 reverse=not plugged,
                 name=f"power:{event}",
@@ -567,34 +563,6 @@ class Dashboard:
         except RuntimeError:
             pass
 
-    def _weather_from_thread(self, weather: Weather) -> None:
-        loop = self._loop
-        if loop is None:
-            return
-        try:
-            loop.call_soon_threadsafe(self._weather_update, weather)
-        except RuntimeError:
-            pass
-
-    def _weather_update(self, weather: Weather) -> None:
-        self._weather_value = weather
-        previous = self._last_weather_kind
-        self._last_weather_kind = weather.kind
-        self.log(
-            f"  weather   {weather.temperature:.1f}°C · {weather.kind}"
-            f" · {weather.place or f'{weather.latitude:.2f},{weather.longitude:.2f}'}"
-        )
-        if (
-            self._weather_idle
-            and weather.kind == "thunder"
-            and previous != "thunder"
-        ):
-            now = time.monotonic()
-            message = self.manager.submit(
-                WeatherFlash(), now, key="weather", gap=5.0
-            )
-            self.log(f"  weather   thunder warning · {message}")
-
     def _journal_from_thread(self, kind: str, value: str) -> None:
         loop = self._loop
         if loop is None:
@@ -682,10 +650,6 @@ class Dashboard:
                 "process": self._ambient_process,
                 "lease": holder.facts() if holder is not None else None,
                 "yielding": bool(self._yielded_write),
-            },
-            "weather": self.weather.facts()
-            | {
-                "idle": bool(self._weather_idle),
             },
             "watch": self.journal.facts(),
             "events": {
@@ -816,12 +780,7 @@ class Dashboard:
                     now, snapshot, base, ambient_heat=True
                 )
             else:
-                weather_zones = None
-                if self._weather_idle and self._weather_value is not None:
-                    weather_zones = tint(self._weather_value, now)
-                result = self.compositor.render(
-                    now, snapshot, self.base, weather=weather_zones
-                )
+                result = self.compositor.render(now, snapshot, self.base)
             self._result = result
             self.stats.frames += 1
             self._write(now, result, force=self._yielded_write)
@@ -867,36 +826,13 @@ class Dashboard:
             wifi_change = self._wifi_change(previous, snapshot)
             if wifi_change is not None:
                 self.submit(Action("wifi_change", wifi_change))
-            was_weather_idle = self._weather_idle
-            self._weather_idle = bool(
-                snapshot.battery_plugged is True
-                and snapshot.battery_percent is not None
-                and float(snapshot.battery_percent) >= 99.5
-                and self.cfg.weather.enabled
-            )
             if (
                 full_charge_transition(previous, snapshot)
                 and time.monotonic() - self._last_full_wave > 60.0
             ):
                 self._last_full_wave = time.monotonic()
                 self.submit(Action("charge_complete"))
-                self.log(
-                    "  charge    reached 100%; green ripple, then the "
-                    "weather idle colour"
-                )
-            if (
-                self._weather_idle
-                and not was_weather_idle
-                and self._weather_value is not None
-                and self._weather_value.kind == "thunder"
-            ):
-                # Entering the weather idle during a thunderstorm gets the
-                # flash too. Submitted after the charge ripple: the manager
-                # drops a lower-priority animation it preempts, but queues
-                # one behind a higher-priority current animation.
-                self.manager.submit(
-                    WeatherFlash(), time.monotonic(), key="weather", gap=5.0
-                )
+                self.log("  charge    reached 100%; green ripple")
             low = snapshot.is_battery_low(self.cfg.status.battery_low)
             if low and not self._battery_logged:
                 self._battery_logged = True
@@ -964,12 +900,7 @@ class Dashboard:
             f"  status    left cpu-hot · gpu-hot right · "
             f"{self.cfg.dashboard.fps:g} fps"
         )
-        self.say(
-            "  mode      idle layer · battery bar or weather · "
-            "ambient-keys resumes"
-        )
-        if self.cfg.weather.enabled:
-            self.say("  weather   Open-Meteo · idle tint after a full charge")
+        self.say("  mode      idle layer · battery bar · ambient-keys resumes")
         if self.cfg.watch.enabled:
             self.say("  watch     journal · sudo alerts and Howdy face results")
         if self.server.url:
@@ -1027,10 +958,6 @@ class Dashboard:
             self.output.open()
             self.hub.start()
             self.notifications.start()
-            self.weather.start()
-            if self.weather.weather is not None:
-                self._weather_value = self.weather.weather
-                self._last_weather_kind = self.weather.weather.kind
             self.journal.start()
             await self.server.start()
             self._banner()
@@ -1059,7 +986,6 @@ class Dashboard:
                 self._remove_signals()
         finally:
             self.journal.stop()
-            self.weather.stop()
             self.notifications.stop()
             self.hub.stop()
             await self.server.stop()
