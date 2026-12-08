@@ -110,6 +110,15 @@ when there is no camera at all.
 5. **polkit** authenticates inside a systemd sandbox with `PrivateDevices=yes`,
    which hides `/dev/video*`. `/etc/systemd/system/polkit-agent-helper@.service.d/howdy.conf`
    turns that off for the auth helper only, so GUI password dialogs can see you.
+6. **Keyboard feedback** is best effort: `face-unlock test` and `enroll` send
+   `event face scanning` while the camera runs, then a green wave on success
+   or a red double flash on failure to `kbd-dashboard` (set
+   `KBD_DASHBOARD_SOCKET` if its socket is not `/tmp/kbd.sock`). Real PAM
+   logins cannot send the white chase because Howdy does not log when a scan
+   starts, but `kbd-dashboard` watches the journal for `pam_howdy(...): Login
+   approved` and failures, so a login still gets the green/red result. If the
+   dashboard is not running, the helper is silent and authentication is
+   unaffected.
 
 ## Commands
 
@@ -125,7 +134,7 @@ when there is no camera at all.
 | `disable` | `pam-auth-update --disable howdy`; password auth only again |
 | `restore` | put back the backed-up `/etc/pam.d/common-auth` |
 | `liveness [status\|on\|off]` | require open eyes before a face count as you |
-| `selftest` | 35 offline checks of the PAM text, config editing, IR heuristics, install plan |
+| `selftest` | 58 offline checks of the PAM text, config editing, IR heuristics, install plan |
 
 `enable` backs up `common-auth` to `/var/backups/face-unlock/` first, and refuses
 to finish (restoring the backup automatically) if `pam_unix` disappears from the

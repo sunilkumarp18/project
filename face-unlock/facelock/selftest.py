@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import tempfile
 
-from . import howdy, installer, liveness, pam, v4l2
+from . import howdy, installer, keyboard, liveness, pam, v4l2
 from .common import Root, bold, dim, heading, say, write_file
 
 STAMP_CONFIG = """[rubberstamps]
@@ -71,6 +71,16 @@ def run() -> int:
     scratch = pam.scratch_service_text(Root("/"))
     checks.check("scratch service runs the module", "pam_howdy.so" in scratch, scratch)
     checks.check("scratch service falls back to passwords", "auth    include                         common-auth" in scratch)
+
+    heading("Keyboard feedback")
+    checks.check(
+        "the face event line",
+        keyboard.line("scanning") == "event face scanning",
+    )
+    checks.check(
+        "an absent dashboard socket is silent",
+        keyboard.send("success", path=f"/tmp/kbd-no-daemon-{os.getpid()}") is False,
+    )
 
     heading("Config editing")
     with tempfile.TemporaryDirectory() as tmp:
