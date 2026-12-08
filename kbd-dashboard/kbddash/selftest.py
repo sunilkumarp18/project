@@ -37,7 +37,7 @@ from .animations import (
     burst_envelope,
 )
 from .color import Fader, hex_to_rgb, mix, rgb_to_hex, temperature_color
-from .compositor import Compositor
+from .compositor import BATTERY_EMPTY, BATTERY_EMPTY_ALPHA, Compositor
 from .daemon import Dashboard, Stats, _battery_status, full_charge_transition
 from .config import (
     Config,
@@ -467,85 +467,115 @@ def run(cfg: Config, out=print) -> int:
 
     section("compositor")
     base = [(10, 20, 30)] * 4
+    empty = tuple(
+        int(
+            base[0][channel] * (1.0 - BATTERY_EMPTY_ALPHA)
+            + BATTERY_EMPTY[channel] * BATTERY_EMPTY_ALPHA
+            + 0.5
+        )
+        for channel in range(3)
+    )
     modes = Config()
     modes.typing.enabled = False
 
-    def composed(snapshot, mode="battery"):
+    def composed(snapshot, mode="battery", now=1.0):
         return Compositor(modes, AnimationManager()).render(
-            1.0, snapshot, base, mode=mode
+            now, snapshot, base, mode=mode
         )
 
     quarter = composed(Snapshot(battery_percent=25.0, battery_plugged=False))
-    check("25% battery lights only zone 1",
-          quarter.zones[0] != base[0]
-          and quarter.zones[1] == base[1]
-          and quarter.zones[2] == base[2]
-          and quarter.zones[3] == base[3], str(quarter.zones))
+    check("25% battery fills only the left zone over the golden track",
+          quarter.zones[0] != empty
+          and quarter.zones[1] == empty
+          and quarter.zones[2] == empty
+          and quarter.zones[3] == empty, str(quarter.zones))
     thirty = composed(Snapshot(battery_percent=30.0, battery_plugged=False))
-    check("30% battery lights zone 2 only partly",
-          thirty.zones[0] != base[0]
-          and thirty.zones[1] != base[1]
-          and thirty.zones[2] == base[2]
-          and thirty.zones[3] == base[3], str(thirty.zones))
+    check("30% battery fills zone 2 only partly over the golden track",
+          thirty.zones[0] != empty
+          and thirty.zones[1] != empty
+          and thirty.zones[2] == empty
+          and thirty.zones[3] == empty, str(thirty.zones))
     thirty_five = composed(
         Snapshot(battery_percent=35.0, battery_plugged=False)
     )
     half = composed(Snapshot(battery_percent=50.0, battery_plugged=False))
-    check("35% lights zone 2 less than 50% does",
-          thirty_five.zones[1] != base[1]
+    check("35% fills zone 2 less than 50% does",
+          thirty_five.zones[1] != empty
           and sum(thirty_five.zones[1]) < sum(half.zones[1]),
           f"{thirty_five.zones[1]} vs {half.zones[1]}")
-    check("50% battery lights zones 1 and 2 fully",
-          half.zones[0] != base[0] and half.zones[1] != base[1]
-          and half.zones[2] == base[2] and half.zones[3] == base[3],
+    check("50% battery fills zones 1 and 2 fully",
+          half.zones[0] != empty and half.zones[1] != empty
+          and half.zones[2] == empty and half.zones[3] == empty,
           str(half.zones))
     check("the battery bar dims from the right to the left",
-          quarter.zones[1] == base[1] and half.zones[1] != base[1],
+          quarter.zones[1] == empty and half.zones[1] != empty,
           str(quarter.zones))
 
     charging = composed(Snapshot(battery_percent=55.0, battery_plugged=True))
-    check("charging shows the green bar",
+    check("charging shows the green bar over the golden track",
           charging.zones[0] == (46, 220, 112)
-          and charging.zones[1] != base[1]
-          and charging.zones[2] != base[2]
-          and charging.zones[3] == base[3],
+          and charging.zones[1] == (46, 220, 112)
+          and charging.zones[2] != empty
+          and charging.zones[3] == empty,
           str(charging.zones))
     discharging = composed(
         Snapshot(battery_percent=55.0, battery_plugged=False)
     )
-    check("on battery is blue",
-          discharging.zones[0][2] > discharging.zones[0][1],
+    check("on battery the bar is blue",
+          discharging.zones[0] == (42, 142, 255),
           str(discharging.zones[0]))
+    glow_cfg = Config()
+    glow = Compositor(glow_cfg, AnimationManager()).render(
+        1.0,
+        Snapshot(battery_percent=25.0, battery_plugged=False, typing_heat=1.0),
+        base,
+    )
+    check("the typing glow still warms the golden track",
+          glow.zones[1] != empty
+          and glow.zones[1][0] > empty[0]
+          and glow.zones[1][2] < empty[2],
+          f"{glow.zones[1]} vs {empty}")
     low_battery = composed(
         Snapshot(battery_percent=9.0, battery_plugged=False)
     )
-    check("below 10% the whole keyboard breathes blue",
-          all(zone[2] > zone[0] for zone in low_battery.zones)
+    check("below 10% the whole keyboard breathes red",
+          all(zone[0] > zone[1] and zone[0] > zone[2]
+              for zone in low_battery.zones)
           and low_battery.alert == "battery low", str(low_battery.zones))
     breath = Compositor(modes, AnimationManager())
     peak = [[float(channel) for channel in base[0]] for _ in range(4)]
     breath._apply_low_battery(peak, 1.25)
     trough = [[float(channel) for channel in base[0]] for _ in range(4)]
     breath._apply_low_battery(trough, 3.75)
-    check("the low-battery breath swings from almost dark to bright blue",
-          min(zone[2] for zone in trough) < 80.0
-          and min(zone[2] for zone in peak) > 220.0,
+    check("the low-battery breath swings from deep red to bright red",
+          min(zone[0] for zone in trough) < 80.0
+          and min(zone[0] for zone in peak) > 220.0,
           f"{trough[0]} {peak[0]}")
+    check("the low-battery breath stays red at its dimmest",
+          all(zone[0] > zone[1] * 4 and zone[0] > zone[2] * 4
+              for zone in trough)
+          and min(zone[0] for zone in trough) > 40,
+          str(trough[0]))
     breather = Compositor(modes, AnimationManager())
     low_snapshot = Snapshot(battery_percent=9.0, battery_plugged=False)
-    blues = []
+    reds = []
+    darkest = None
     for step in range(300):
         frame = breather.render(1.0 + step / 30.0, low_snapshot, base)
-        blues.append(frame.zones[0][2])
+        reds.append(frame.zones[0][0])
+        if darkest is None or frame.zones[0][0] < darkest[0]:
+            darkest = frame.zones[0]
     check("the low-battery breath survives the fader",
-          min(blues) < 80 and max(blues) > 220,
-          f"{min(blues)}..{max(blues)}")
+          min(reds) < 100 and max(reds) > 220
+          and darkest[0] > darkest[1] * 4
+          and darkest[0] > darkest[2] * 4,
+          f"{min(reds)}..{max(reds)} {darkest}")
     switcher = Compositor(modes, AnimationManager())
     on_charging = Snapshot(battery_percent=9.0, battery_plugged=True)
     swings = []
     for step in range(80):
         frame = switcher.render(1.0 + step / 30.0, low_snapshot, base)
-        swings.append(frame.zones[0][2])
+        swings.append(frame.zones[0][0])
     for step in range(200):
         settled = switcher.render(1.0 + (80 + step) / 30.0, on_charging, base)
     check("plugging in stops the breath and the green bar settles",
@@ -558,9 +588,9 @@ def run(cfg: Config, out=print) -> int:
     )
     check("below 10% while charging stops the breath for the green bar",
           low_charging.zones[0][1] > low_charging.zones[0][2]
-          and low_charging.zones[1] == base[1]
-          and low_charging.zones[2] == base[2]
-          and low_charging.zones[3] == base[3]
+          and low_charging.zones[1] == empty
+          and low_charging.zones[2] == empty
+          and low_charging.zones[3] == empty
           and low_charging.alert == "charging",
           str(low_charging.zones))
     low_on_battery = Snapshot(battery_percent=9.0, battery_plugged=False)
@@ -571,37 +601,54 @@ def run(cfg: Config, out=print) -> int:
     at_ten = composed(
         Snapshot(battery_percent=10.0, battery_plugged=False)
     )
-    check("10% is not the bright-blue warning",
+    check("10% is not the red warning",
           at_ten.zones[0][2] > at_ten.zones[0][0]
-          and at_ten.zones[1] == base[1]
-          and at_ten.zones[2] == base[2]
-          and at_ten.zones[3] == base[3]
+          and at_ten.zones[1] == empty
+          and at_ten.zones[2] == empty
+          and at_ten.zones[3] == empty
           and at_ten.alert == "", str(at_ten.zones))
     zero_battery = composed(
         Snapshot(battery_percent=0.0, battery_plugged=False)
     )
-    check("0% also breathes the whole keyboard bright blue",
-          all(zone[2] > zone[0] for zone in zero_battery.zones)
+    check("0% also breathes the whole keyboard bright red",
+          all(zone[0] > zone[1] and zone[0] > zone[2]
+              for zone in zero_battery.zones)
           and zero_battery.alert == "battery low",
           str(zero_battery.zones))
     low_cpu = composed(
-        Snapshot(battery_percent=9.0, battery_plugged=False, cpu_temp=90.0)
+        Snapshot(battery_percent=9.0, battery_plugged=False, cpu_temp=90.0),
+        now=3.75,
     )
-    check("CPU heat wins over the bright-blue low battery",
-          low_cpu.zones[0][0] > low_cpu.zones[0][2]
-          and low_cpu.zones[1][2] > low_cpu.zones[1][0]
-          and low_cpu.zones[2][2] > low_cpu.zones[2][0]
-          and low_cpu.zones[3][2] > low_cpu.zones[3][0]
+    check("CPU heat wins over the red low-battery breath",
+          low_cpu.zones[0][0] > 200
+          and low_cpu.zones[1][0] < 100
+          and low_cpu.zones[2][0] < 100
+          and low_cpu.zones[3][0] < 100
           and low_cpu.alert == "cpu hot", str(low_cpu.zones))
     low_gpu = composed(
-        Snapshot(battery_percent=9.0, battery_plugged=False, gpu_temp=90.0)
+        Snapshot(battery_percent=9.0, battery_plugged=False, gpu_temp=90.0),
+        now=3.75,
     )
-    check("GPU heat wins over the bright-blue low battery",
-          low_gpu.zones[3][0] > low_gpu.zones[3][2]
-          and low_gpu.zones[0][2] > low_gpu.zones[0][0]
-          and low_gpu.zones[1][2] > low_gpu.zones[1][0]
-          and low_gpu.zones[2][2] > low_gpu.zones[2][0]
+    check("GPU heat wins over the red low-battery breath",
+          low_gpu.zones[3][0] > 200
+          and low_gpu.zones[0][0] < 100
+          and low_gpu.zones[1][0] < 100
+          and low_gpu.zones[2][0] < 100
           and low_gpu.alert == "gpu hot", str(low_gpu.zones))
+    peak_cpu = composed(
+        Snapshot(battery_percent=9.0, battery_plugged=False, cpu_temp=90.0),
+        now=1.25,
+    )
+    peak_gpu = composed(
+        Snapshot(battery_percent=9.0, battery_plugged=False, gpu_temp=90.0),
+        now=1.25,
+    )
+    check("a hot end is the brighter red at the breath peak",
+          sum(peak_cpu.zones[0]) > sum(peak_cpu.zones[1])
+          and sum(peak_gpu.zones[3]) > sum(peak_gpu.zones[0])
+          and peak_cpu.alert == "cpu hot"
+          and peak_gpu.alert == "gpu hot",
+          f"{peak_cpu.zones} {peak_gpu.zones}")
 
     hot_cpu = composed(Snapshot(cpu_temp=86.0))
     check("a hot CPU turns only the left zone red",

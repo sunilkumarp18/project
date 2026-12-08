@@ -12,8 +12,8 @@ restore = true
 
 [color]
 # Steady base colour. No screen capture is involved. The default is a dim
-# blue, so the ambient-off idle reads as a blue battery bar; use #000000
-# for a dark keyboard.
+# blue; the battery bar paints its own light-golden unfilled track over it.
+# Use #000000 for a dark keyboard.
 base = "#0a2140"
 # Firmware brightness of the four zones, 0..100.
 brightness = 100
@@ -36,7 +36,7 @@ mode = "battery"
 cpu_hot = 85.0
 gpu_hot = 83.0
 # On battery, strictly below this percentage one yellow/red wave fires and
-# the whole keyboard then breathes bright blue. Plugging the charger in stops
+# the whole keyboard then breathes bright red. Plugging the charger in stops
 # the breathing at once and the blue battery bar returns. At 10% or above: 25% lights one zone,
 # 30–35% lights the second only partly, and 50% lights the first two fully.
 battery_low = 10.0

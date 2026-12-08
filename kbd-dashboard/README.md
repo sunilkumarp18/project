@@ -3,7 +3,7 @@
 Your keyboard becomes a glanceable battery dashboard. The Wi-Fi strength bar
 was removed completely: joining or leaving a Wi-Fi network sends one yellow
 wave instead. On battery, below 10% one yellow/red wave fires and the whole
-keyboard then slowly breathes bright blue. CPU heat turns the left end red and GPU heat turns the right
+keyboard then slowly breathes bright red. CPU heat turns the left end red and GPU heat turns the right
 end red, breathing over everything. Left and right fan changes send a purple
 wave in their direction. Command completion, desktop notifications and the
 water reminder send a yellow wave followed by red. Every event wave turns
@@ -20,9 +20,10 @@ over again.
 **No screen recording and no screen sharing.** The screen was the original
 ambient base layer, but that path is removed: there is no portal request, no
 ScreenCast permission, no `gst-launch` capture and no `[ambient]` setting. The
-base is a single configured colour (a dim blue by default), and status or
-events paint over it only when something is notable. The daemon never asks
-for access to your screen.
+base is a single configured colour (a dim blue by default); the battery bar
+paints its own light-golden unlit track over it every frame, and events paint
+over both only when something is notable. The daemon never asks for access
+to your screen.
 
 The four-zone RGB keyboard and its sysfs writer are already solved in the
 sibling [`ambient-keys`](../ambient-keys) project; this repository reuses its
@@ -73,13 +74,13 @@ left-to-right battery bar.
 
 | State | The whole keyboard |
 | --- | --- |
-| normal | a blue battery bar filled from the left over a dim blue base |
+| normal | a blue battery bar filled from the left over a light-golden unfilled track |
 | charging | the same bar in green, its length following the charge |
 | full charge (100%, plugged) | one slow green ripple from the middle out |
 | while `ambient-keys` is on | the screen mimic owns the keyboard; the dashboard takes it over only for alerts and heat |
 | sudo or recursive delete | all four zones blink red three times slowly, then the layer underneath resumes |
 | face scan (CLI) | a white chase while scanning, a green wave on success, two slow red bursts on failure |
-| on battery below 10% | one yellow/red wave, then every zone slowly breathes bright blue; plugging in stops it |
+| on battery below 10% | one yellow/red wave, then every zone slowly breathes bright red; plugging in stops it |
 | CPU hot | the left end breathes red over the battery or low-battery layer |
 | GPU hot | the right end breathes red over the battery or low-battery layer |
 | Wi-Fi joined or left | one yellow wave across all zones |
@@ -92,17 +93,18 @@ A wave is not drawn on top of the bar: it hides the battery bar, the typing
 glow and the heat ends while it travels, so the keyboard is dark except for
 the band.
 
-A bar fills from the left and dims from the right to the left: 25% lights
-only the first zone, 30–35% lights only part of the second, 50% lights the
-first two fully, and the unfilled zones keep the base colour. The bar is blue
-on battery and green while the charger is plugged in; its length is the
-charge level. At 10% or above the bar is normal; on battery, strictly below
-10% one yellow/red wave fires and the whole keyboard then breathes bright
-blue, so a very low battery is visible everywhere. Plugging the charger in
-stops that breathing at once and the green bar comes back. The
-charger-plugged wave, a completed charge's ripple and face success are green
-too. CPU/GPU heat has the final visual word: a hot left side or right side
-stays red over the blue warning.
+A bar fills from the left and dims from the right to the left: 25% fills
+only the first zone, 30–35% fills only part of the second, 50% fills the
+first two fully, and the empty zones beyond the fill are a light-golden
+track, not the base colour. The filled part is blue on battery and green
+while the charger is plugged in; its length is the charge level. At 10% or above the bar is
+normal; on battery, strictly below 10% one yellow/red wave fires and the
+whole keyboard then breathes red, from a deep red up to bright red, so a very
+low battery is visible everywhere. Plugging the charger in stops that
+breathing at once and the green bar comes back. The charger-plugged wave, a
+completed charge's ripple and face success are green too. CPU/GPU heat still
+has the final visual word: a hot left side or right side stays a lighter red
+over the red warning, clearest while the breath dims.
 
 When the charger is plugged and the level first reaches 100%, one slow
 green ripple travels from the middle out, then the green charging bar resumes.
@@ -147,10 +149,10 @@ For a copy-pasteable end-to-end test sheet, including the mock journal lines
 for sudo and face results, see [MANUAL_TESTING.md](MANUAL_TESTING.md).
 
 There is **no screen-sharing dialog** and no portal permission step. The
-default base is a dim blue, so the idle keyboard reads as a battery
-bar; the keyboard changes when a status threshold, event, alert or typing
-heat adds a colour. Set `color.base` to `#000000` if you want it dark at
-idle.
+default base is a dim blue, and the battery bar draws a light-golden unfilled
+track over it; the keyboard changes when a status threshold, event, alert or
+typing heat adds a colour. Set `color.base` to `#000000` for a dark layer
+under the bar.
 
 Stop with `Ctrl+C`. The keyboard is restored to whatever state it was in
 before `kbd-dashboard` started (disable with `output.restore = false`). The
@@ -237,7 +239,7 @@ event with a higher one. A notification therefore interrupts a build wave.
 Repeated notifications are throttled by `notifications.min_gap`.
 
 The persistent layers are the battery bar and the on-battery below-10%
-bright-blue breathing; CPU/GPU heat can breathe red over them. Wi-Fi connection, fan
+bright-red breathing; CPU/GPU heat can breathe red over them. Wi-Fi connection, fan
 speed, charger, command completion, desktop notification and water reminders
 are all waves that expire back to the current idle layer. The assistant's
 speaking wave hides it too; `voice idle` brings it back.
@@ -327,7 +329,7 @@ plugged. The bar is green while the charger is plugged in and blue on
 battery, so the colour says charging and the length says how much; green
 means the charger is connected, not that current is flowing. On
 battery, strictly below `status.battery_low` (10%) the whole keyboard
-slowly breathes bright blue after one yellow/red notification wave;
+slowly breathes bright red after one yellow/red notification wave;
 plugging the charger in stops the breathing at once and the green bar comes
 back, even at 9%. At 10% and above
 the normal bar is shown. CPU/GPU heat has
@@ -415,7 +417,7 @@ command / notification  ─┘                                      ▼
 
 The base is a constant colour, not a screen sample. The battery bar is the
 idle layer; on battery strictly below 10% a yellow/red wave fires once and
-then it becomes a whole-keyboard bright-blue breath. CPU/GPU heat overlays the ends, then a Wi-Fi, fan,
+then it becomes a whole-keyboard bright-red breath. CPU/GPU heat overlays the ends, then a Wi-Fi, fan,
 charger, command, notification or water wave replaces the visible layers
 while it travels: the keyboard goes dark, the wave sweeps, and the idle
 layer resumes untouched when the wave expires. When ambient-keys is running,
@@ -456,11 +458,11 @@ including the absence of any screen-capture setting. The ones worth touching:
 
 | Setting | Default | Why |
 | --- | --- | --- |
-| `color.base` | `#0a2140` | steady dim blue base behind the bar; set `#000000` for dark |
+| `color.base` | `#0a2140` | steady dim blue base under the bar; the bar paints its own gold track |
 | `color.brightness` | `100` | the firmware level; per-zone intensity lives in the colours |
 | `color.keepalive` | `3` | how often an unchanged frame is re-asserted |
 | `status.cpu_hot` / `gpu_hot` | `85` / `83` | breathe red on the left / right end |
-| `status.battery_low` | `10` | on battery below it the keyboard breathes bright blue; plugging in stops it |
+| `status.battery_low` | `10` | on battery below it the keyboard breathes bright red; plugging in stops it |
 | `status.mode` | `battery` | the only display layer; Wi-Fi strength is gone |
 | `events.slow_seconds` | `10` | the long-command threshold (reinstall the hook after changing) |
 | `events.queue` | `8` | queued temporary animations |
@@ -516,7 +518,7 @@ with `install-service --remove`.
   desktop. This is intentional: the daemon never requests screen sharing.
 * There is one battery bar and no Wi-Fi strength bar. A hot CPU turns the
   left end red and a hot GPU turns the right end red; on battery strictly
-  below 10% a wave fires and the whole keyboard breathes bright blue, with
+  below 10% a wave fires and the whole keyboard breathes bright red, with
   heat keeping its side red, and plugging in stops the breathing. Wi-Fi only reports
   association changes as a yellow wave.
 * The notification watcher depends on `dbus-monitor` and the session bus. It

@@ -3,10 +3,11 @@
 Order, bottom to top:
 
 1. the configured static base colour (no screen capture)
-2. typing heat (the bonus: warm glow that follows the keyboard)
-3. the battery bar; on battery below 10% the whole keyboard breathes blue
-4. hot CPU on the left and hot GPU on the right, breathing red
-5. temporary event animations; an exclusive one hides layers 1-4
+2. the battery bar's warm-gold unlit track
+3. typing heat (the bonus: warm glow that follows the keyboard)
+4. the battery fill; on battery below 10% the whole keyboard breathes red
+5. hot CPU on the left and hot GPU on the right, breathing red
+6. temporary event animations; an exclusive one hides layers 1-5
 
 There is no Wi-Fi strength bar any more: Wi-Fi only sends a yellow wave when
 the machine connects to or disconnects from a network. An event wave turns
@@ -32,8 +33,16 @@ BATTERY_DISCHARGING = (42, 142, 255)
 #: A green bar while the charger is plugged in, the same green as the charger
 #: wave and a completed charge.
 BATTERY_CHARGING = GREEN
-#: A bright blue for the whole-keyboard on-battery below-10% warning.
-BATTERY_LOW_BLUE = (40, 104, 255)
+#: The unlit part of the bar: a light golden track, so the level still reads
+#: while the charger is connected and the filled part is green.
+BATTERY_EMPTY = (255, 204, 92)
+BATTERY_EMPTY_ALPHA = 0.70
+#: The deep end of the on-battery below-10% warning; the breath never
+#: falls back to the blue base, so the whole cycle reads as red.
+BATTERY_LOW_DIM = (56, 6, 5)
+#: The bright end of the whole-keyboard on-battery below-10% warning. It is
+#: a pure red, so a hot end's warmer red stays visible at the peak.
+BATTERY_LOW_RED = (230, 0, 0)
 HOT = (255, 36, 28)
 
 
@@ -98,14 +107,20 @@ class Compositor:
         self._last = now
         frame = [[float(channel) for channel in zone] for zone in base]
 
+        low = self._low_battery(snapshot)
+        bar = self.cfg.status.enabled and not low
+        if bar:
+            # The unlit track goes under the typing glow, so the glow still
+            # warms the empty part of the bar while typing.
+            self._apply_track(frame, snapshot)
+
         if self.cfg.typing.enabled:
             self._apply_typing(frame, snapshot)
 
-        low = self._low_battery(snapshot)
         if self.cfg.status.enabled:
             if low:
                 self._apply_low_battery(frame, now)
-            else:
+            elif bar:
                 self._apply_battery(frame, snapshot, now)
 
         # Heat always has the last visual word: a hot CPU turns the left end
@@ -163,6 +178,23 @@ class Compositor:
         for index in range(4):
             frame[index] = list(overlay(tuple(frame[index]), color, alpha))
 
+    def _apply_track(self, frame: list[list[float]], snapshot: Snapshot) -> None:
+        """Paint the light-golden unlit track on the fully empty zones.
+
+        A partly filled zone keeps the base under its fill, so a dim leading
+        cell stays blue or green instead of turning grey over the gold.
+        """
+        percent = snapshot.battery_percent
+        if percent is None:
+            return
+        filled = max(1.0, clamp(float(percent) / 100.0) * 4.0)
+        for index in range(4):
+            if filled - index > 0.02:
+                continue
+            frame[index] = list(
+                overlay(tuple(frame[index]), BATTERY_EMPTY, BATTERY_EMPTY_ALPHA)
+            )
+
     def _bar(
         self,
         frame: list[list[float]],
@@ -171,12 +203,14 @@ class Compositor:
         now: float,
         period: float = 0.0,
     ) -> None:
-        """Paint a left-to-right bar.
+        """Paint the filled part of a left-to-right bar over the gold track.
 
-        A quarter battery lights exactly the left zone; 30% lights only part
-        of the second; 50% lights the first two fully. The unfilled zones
-        keep the base colour, so dropping from 50% to 25% goes out from the
-        right to the left. 0% still lights one zone rather than going dark.
+        A quarter battery fills exactly the left zone; 30% fills only part of
+        the second; 50% fills the first two fully. The empty zones beyond the
+        fill are the gold track laid down by ``_apply_track``, while the
+        partly filled leading zone blends its fill over the base. Dropping
+        from 50% to 25% goes out from the right to the left. 0% still fills
+        one zone rather than going dark.
         """
         filled = max(1.0, clamp(float(percent) / 100.0) * 4.0)
         pulse = 1.0
@@ -199,17 +233,18 @@ class Compositor:
         self._bar(frame, percent, _battery_color(snapshot), now)
 
     def _apply_low_battery(self, frame: list[list[float]], now: float) -> None:
-        """On battery below 10% the whole keyboard breathes bright blue.
+        """On battery below 10% the whole keyboard breathes bright red.
 
-        The swing is deliberately deep, from almost the base colour up to the
-        full blue, so it reads as breathing rather than a steady glow.
-        Charging stops it: ``Snapshot.is_battery_low`` is false then.
+        The swing is deliberately deep, from a dark red up to the full red, so
+        it reads as breathing rather than a steady glow and never returns to
+        the blue base. Charging stops it: ``Snapshot.is_battery_low`` is
+        false then.
         """
         pulse = 0.06 + 0.94 * _pulse(now, 5.0)
+        dim = tuple(float(channel) for channel in BATTERY_LOW_DIM)
         for index in range(4):
-            frame[index] = list(
-                overlay(tuple(frame[index]), BATTERY_LOW_BLUE, pulse)
-            )
+            # The warning owns all four zones; it ignores the base and typing.
+            frame[index] = list(overlay(dim, BATTERY_LOW_RED, pulse))
 
     def _apply_hot(
         self,
