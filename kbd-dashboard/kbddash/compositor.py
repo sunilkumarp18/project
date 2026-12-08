@@ -19,7 +19,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .animations import AnimationManager
+from .animations import GREEN, AnimationManager
 from .color import RGB, Fader, clamp, hex_to_rgb, overlay
 from .config import Config
 from .sensors import Snapshot
@@ -29,6 +29,9 @@ from .sensors import Snapshot
 MODE_CYCLE = ("battery",)
 
 BATTERY_DISCHARGING = (42, 142, 255)
+#: A green bar while the charger is plugged in, the same green as the charger
+#: wave and a completed charge.
+BATTERY_CHARGING = GREEN
 #: A bright blue for the whole-keyboard on-battery below-10% warning.
 BATTERY_LOW_BLUE = (40, 104, 255)
 HOT = (255, 36, 28)
@@ -42,8 +45,10 @@ class FrameResult:
     mode: str
 
 
-def _battery_color() -> RGB:
-    """The battery bar is blue in every state; green means a completed charge."""
+def _battery_color(snapshot: Snapshot) -> RGB:
+    """Green while the charger is plugged in, blue while on battery."""
+    if snapshot.battery_plugged is True:
+        return BATTERY_CHARGING
     return BATTERY_DISCHARGING
 
 
@@ -64,10 +69,9 @@ class Compositor:
         snapshot: Snapshot,
         base: list[RGB],
         mode: str = "",
-        weather: list[RGB] | None = None,
         ambient_heat: bool = False,
     ) -> FrameResult:
-        del mode  # there is only the battery bar and the weather idle
+        del mode  # there is only the battery bar
 
         if ambient_heat:
             # Ambient-keys owns the screen mimic; only the hot ends may
@@ -92,16 +96,13 @@ class Compositor:
 
         dt = 0.0 if self._last == 0.0 else max(0.0, min(0.35, now - self._last))
         self._last = now
-        frame = [
-            [float(channel) for channel in zone]
-            for zone in (weather if weather is not None else base)
-        ]
+        frame = [[float(channel) for channel in zone] for zone in base]
 
-        if self.cfg.typing.enabled and weather is None:
+        if self.cfg.typing.enabled:
             self._apply_typing(frame, snapshot)
 
         low = self._low_battery(snapshot)
-        if weather is None and self.cfg.status.enabled:
+        if self.cfg.status.enabled:
             if low:
                 self._apply_low_battery(frame, now)
             else:
@@ -110,12 +111,9 @@ class Compositor:
         # Heat always has the last visual word: a hot CPU turns the left end
         # red and a hot GPU turns the right end red, even below 10% battery.
         hot_alert = self._apply_hot(frame, snapshot, now)
-        if weather is not None:
-            alert = hot_alert or "weather idle"
-        else:
-            alert = self._apply_alerts(snapshot)
-            if hot_alert:
-                alert = hot_alert
+        alert = self._apply_alerts(snapshot)
+        if hot_alert:
+            alert = hot_alert
 
         under = self.fader.update(
             [
@@ -151,7 +149,7 @@ class Compositor:
             zones=zones,
             active=active,
             alert=alert,
-            mode="weather" if weather is not None else "battery",
+            mode="battery",
         )
 
     # -- layers ----------------------------------------------------------
@@ -198,7 +196,7 @@ class Compositor:
         if percent is None:
             return
         percent = clamp(float(percent) / 100.0) * 100.0
-        self._bar(frame, percent, _battery_color(), now)
+        self._bar(frame, percent, _battery_color(snapshot), now)
 
     def _apply_low_battery(self, frame: list[list[float]], now: float) -> None:
         """On battery below 10% the whole keyboard breathes bright blue.

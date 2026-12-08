@@ -43,18 +43,20 @@ curl -s 127.0.0.1:8780/ui | head -5
 ```
 
 Expected: `selftest` ends with “all checks passed”, `doctor` ends with “the
-essentials are present”, `status` shows `active` and a blue battery bar, and
-the two `curl` commands return JSON and the small HTML control page.
+essentials are present”, `status` shows `active` and a battery bar (blue on
+battery, green while charging), and the two `curl` commands return JSON and
+the small HTML control page.
 
 If `doctor` reports a problem, fix that before testing events.
 
 ## 1. Idle battery, charging and low battery
 
-### Blue battery bar and charger waves
+### Battery bar colours and charger waves
 
 Watch the keyboard while you plug and unplug the charger. The idle bar should
-be blue (not green while charging). Unplugging gives a blue wave right to
-left; plugging in gives a green wave left to right, then the blue bar.
+be blue on battery and green while charging; its length follows the level.
+Unplugging gives a blue wave right to left; plugging in gives a green wave
+left to right, then the green charging bar.
 
 ```bash
 cd "$KD"
@@ -76,7 +78,7 @@ sleep 4
 The low-battery layer only exists while the laptop is **on battery** and the
 charge is **strictly below 10%**. Below 10% you get one yellow/red wave, then
 the whole keyboard slowly breathes bright blue. Plugging the charger in stops
-the breathing and restores the blue bar.
+the breathing and restores the green charging bar.
 
 ```bash
 cd "$KD"
@@ -394,42 +396,26 @@ journalctl --user -u kbd-dashboard -n 30 --no-pager | grep -Ei 'face|danger|jour
 ./kbd-dashboard status --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["watch"])'
 ```
 
-## 5. Full charge and the weather idle
+## 5. Full charge
 
-This is the one test that cannot be faked: the weather idle starts only when
-the battery is **at least 99.5% and the charger is plugged in**, after crossing
-100%. Let it charge and watch:
+This one needs the real battery: the green ripple fires only when the level
+first reaches 100% while the charger is plugged in. Let it charge and watch:
 
 ```bash
 cd "$KD"
 watch -n 5 './kbd-dashboard status'
-# exact weather object, in another terminal:
-./kbd-dashboard status --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["sensors"]["battery"], d["sensors"]["plugged"], d["weather"]["idle"], d["weather"]["current"])'
+./kbd-dashboard status --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["sensors"]["battery"], d["sensors"]["plugged"])'
 ```
 
-When it reaches full charge, the log and status show the single green ripple
-and the weather idle:
+When it reaches full charge, the log and status show the single green ripple:
 
 ```bash
-journalctl --user -u kbd-dashboard -n 100 --no-pager | grep -Ei 'charge|weather|ripple'
-./kbd-dashboard status --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("weather", d["weather"]); print("frame", d["frame"])'
-cat ~/.local/state/kbd-dashboard/weather.json 2>/dev/null | python3 -m json.tool
+journalctl --user -u kbd-dashboard -n 100 --no-pager | grep -Ei 'charge|ripple'
+./kbd-dashboard status --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["frame"])'
 ```
 
-Expected: the green ripple goes from the middle to the ends, then the idle
-colour is the Open-Meteo tint. The tint is blue for cold, orange for warm,
-flickers slowly in rain, and a thunderstorm queues a brief yellow/white flash.
-The current Open-Meteo reading is whatever your location reports; rain and
-thunder cannot be forced from the keyboard. The offline selftest covers the
-four tint renderings and the cached fallback.
-
-To test the weather fetch itself, disconnect the network, wait for the next
-refresh, and check that `weather.error` is set while the last good tint stays:
-
-```bash
-cd "$KD"
-./kbd-dashboard status --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["weather"])'
-```
+Expected: one green ripple from the middle to the ends, then the green
+charging bar resumes.
 
 ## 6. Heat and fans
 

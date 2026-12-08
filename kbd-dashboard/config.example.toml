@@ -83,19 +83,6 @@ half_life = 1.4
 heat = 0.4
 color = "#ff8c28"
 
-[weather]
-# After a full charge, tint the idle colour with the current weather from
-# Open-Meteo (no API key). Cold is blue, warm is orange, rain flickers and
-# a thunderstorm flashes yellow/white.
-enabled = true
-# Set both coordinates to skip keyless IP geolocation; 0/0 means look it up.
-latitude = 0.0
-longitude = 0.0
-# How often Open-Meteo is asked for a new reading, in seconds.
-refresh_seconds = 900.0
-# Network timeout for weather and geolocation requests, in seconds.
-timeout = 4.0
-
 [watch]
 # Follow the journal for sudo warnings and Howdy face results. Needs no root
 # when the user is in the adm group; the shell hook still covers typed sudo.
