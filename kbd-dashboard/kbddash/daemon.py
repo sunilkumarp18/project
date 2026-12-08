@@ -848,7 +848,7 @@ class Dashboard:
                     gap=60.0,
                 )
                 self.log(
-                    f"  battery   below 10% on battery; wave, then the blue "
+                    f"  battery   below 10% on battery; wave, then the red "
                     f"breath · {message}"
                 )
             elif not low:

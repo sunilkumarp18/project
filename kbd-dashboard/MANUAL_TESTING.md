@@ -44,8 +44,8 @@ curl -s 127.0.0.1:8780/ui | head -5
 
 Expected: `selftest` ends with “all checks passed”, `doctor` ends with “the
 essentials are present”, `status` shows `active` and a battery bar (blue on
-battery, green while charging), and the two `curl` commands return JSON and
-the small HTML control page.
+battery, green while charging, over a light-golden unfilled track), and the
+two `curl` commands return JSON and the small HTML control page.
 
 If `doctor` reports a problem, fix that before testing events.
 
@@ -53,8 +53,9 @@ If `doctor` reports a problem, fix that before testing events.
 
 ### Battery bar colours and charger waves
 
-Watch the keyboard while you plug and unplug the charger. The idle bar should
-be blue on battery and green while charging; its length follows the level.
+Watch the keyboard while you plug and unplug the charger. The filled part of
+the idle bar should be blue on battery and green while charging, over a
+light-golden unfilled track; its length follows the level.
 Unplugging gives a blue wave right to left; plugging in gives a green wave
 left to right, then the green charging bar.
 
@@ -77,8 +78,9 @@ sleep 4
 
 The low-battery layer only exists while the laptop is **on battery** and the
 charge is **strictly below 10%**. Below 10% you get one yellow/red wave, then
-the whole keyboard slowly breathes bright blue. Plugging the charger in stops
-the breathing and restores the green charging bar.
+the whole keyboard slowly breathes red, from a deep red up to bright red.
+Plugging the charger in stops the breathing and restores the green charging
+bar.
 
 ```bash
 cd "$KD"
@@ -108,7 +110,7 @@ systemctl --user stop kbd-dashboard
   sed -i 's/^battery_low = .*/battery_low = 100.0/' /tmp/kbd-low.toml
   # unplug the charger now, then:
   ./kbd-dashboard --config /tmp/kbd-low.toml run
-  # Expected: one yellow/red wave, then the bright-blue breath.
+  # Expected: one yellow/red wave, then the bright-red breath.
   # Press Ctrl+C; the trap starts the service and removes the temp config.
 )
 ./kbd-dashboard status

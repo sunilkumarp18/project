@@ -49,8 +49,8 @@ class OutputConfig:
 @dataclass
 class ColorConfig:
     #: Steady base colour for all four zones. No screen capture is involved.
-    #: The default is a dim blue, so the ambient-off idle reads as a blue
-    #: battery bar; use #000000 for a dark keyboard.
+    #: The default is a dim blue; the battery bar paints its own light-golden
+    #: unfilled track over it. Use #000000 for a dark keyboard.
     base: str = "#0a2140"
     #: Firmware brightness of the four zones, 0..100.
     brightness: int = 100
@@ -75,7 +75,7 @@ class StatusConfig:
     cpu_hot: float = 85.0
     gpu_hot: float = 83.0
     #: On battery, strictly below this percentage a yellow/red wave fires and
-    #: the whole keyboard breathes bright blue; plugging in stops the breathing
+    #: the whole keyboard breathes bright red; plugging in stops the breathing
     #: and the blue battery bar returns. At 10% or above the normal battery bar is shown.
     battery_low: float = 10.0
 
