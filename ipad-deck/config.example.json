@@ -1,0 +1,299 @@
+{
+  "pages": [
+    {
+      "id": "desk",
+      "title": "Desk",
+      "tiles": [
+        {
+          "id": "vol-down",
+          "label": "Volume −",
+          "icon": "volume-1",
+          "action": "volume",
+          "arg": "down",
+          "step": 5,
+          "accent": "slate"
+        },
+        {
+          "id": "mute",
+          "label": "Mute",
+          "icon": "volume-x",
+          "action": "volume",
+          "arg": "toggle",
+          "accent": "slate"
+        },
+        {
+          "id": "vol-up",
+          "label": "Volume +",
+          "icon": "volume-2",
+          "action": "volume",
+          "arg": "up",
+          "step": 5,
+          "accent": "slate"
+        },
+        {
+          "id": "dim",
+          "label": "Dimmer",
+          "icon": "sun-down",
+          "action": "brightness",
+          "arg": "down",
+          "step": 10,
+          "accent": "amber"
+        },
+        {
+          "id": "bright",
+          "label": "Brighter",
+          "icon": "sun",
+          "action": "brightness",
+          "arg": "up",
+          "step": 10,
+          "accent": "amber"
+        },
+        {
+          "id": "prev",
+          "label": "Previous",
+          "icon": "skip-back",
+          "action": "media",
+          "arg": "previous",
+          "accent": "slate"
+        },
+        {
+          "id": "play",
+          "label": "Play / pause",
+          "icon": "play",
+          "action": "media",
+          "arg": "play_pause",
+          "accent": "green"
+        },
+        {
+          "id": "next",
+          "label": "Next",
+          "icon": "skip-forward",
+          "action": "media",
+          "arg": "next",
+          "accent": "slate"
+        },
+        {
+          "id": "dark",
+          "label": "Dark mode",
+          "icon": "moon",
+          "action": "toggle",
+          "arg": "dark_mode",
+          "accent": "violet"
+        },
+        {
+          "id": "night",
+          "label": "Night light",
+          "icon": "sunset",
+          "action": "toggle",
+          "arg": "night_light",
+          "accent": "amber"
+        },
+        {
+          "id": "focus",
+          "label": "Focus",
+          "icon": "bell-off",
+          "action": "toggle",
+          "arg": "dnd",
+          "accent": "violet"
+        },
+        {
+          "id": "wifi",
+          "label": "Wi-Fi",
+          "icon": "wifi",
+          "action": "wifi",
+          "arg": "toggle",
+          "accent": "cyan",
+          "confirm": true
+        },
+        {
+          "id": "lock",
+          "label": "Lock",
+          "icon": "lock",
+          "action": "lock",
+          "accent": "blue"
+        },
+        {
+          "id": "files",
+          "label": "Files",
+          "action": "app",
+          "app": "org.gnome.Nautilus",
+          "accent": "slate"
+        },
+        {
+          "id": "sleep",
+          "label": "Sleep",
+          "icon": "power",
+          "action": "sleep",
+          "accent": "rose",
+          "confirm": true
+        }
+      ]
+    },
+    {
+      "id": "apps",
+      "title": "Apps",
+      "tiles": [
+        {
+          "id": "chrome",
+          "label": "Chrome",
+          "action": "app",
+          "app": "com.google.Chrome",
+          "accent": "blue"
+        },
+        {
+          "id": "brave",
+          "label": "Brave",
+          "action": "app",
+          "app": "brave_brave",
+          "accent": "rose"
+        },
+        {
+          "id": "firefox",
+          "label": "Firefox",
+          "action": "app",
+          "app": "firefox_firefox",
+          "accent": "amber"
+        },
+        {
+          "id": "code",
+          "label": "VS Code",
+          "action": "app",
+          "app": "code_code",
+          "accent": "blue"
+        },
+        {
+          "id": "editor",
+          "label": "Text Editor",
+          "action": "app",
+          "app": "org.gnome.TextEditor",
+          "accent": "slate"
+        },
+        {
+          "id": "nautilus",
+          "label": "Files",
+          "action": "app",
+          "app": "org.gnome.Nautilus",
+          "accent": "slate"
+        },
+        {
+          "id": "settings",
+          "label": "Settings",
+          "action": "app",
+          "app": "org.gnome.Settings",
+          "accent": "slate"
+        },
+        {
+          "id": "calculator",
+          "label": "Calculator",
+          "action": "app",
+          "app": "org.gnome.Calculator",
+          "accent": "green"
+        },
+        {
+          "id": "claude",
+          "label": "Claude",
+          "action": "app",
+          "app": "com.anthropic.Claude",
+          "accent": "amber"
+        },
+        {
+          "id": "freebuff",
+          "label": "Freebuff",
+          "action": "app",
+          "app": "freebuff",
+          "accent": "violet"
+        }
+      ]
+    },
+    {
+      "id": "web",
+      "title": "Web",
+      "tiles": [
+        {
+          "id": "youtube",
+          "label": "YouTube",
+          "icon": "youtube",
+          "action": "url",
+          "arg": "https://www.youtube.com",
+          "accent": "rose"
+        },
+        {
+          "id": "whatsapp",
+          "label": "WhatsApp",
+          "icon": "message",
+          "action": "url",
+          "arg": "https://web.whatsapp.com",
+          "accent": "green"
+        },
+        {
+          "id": "gmail",
+          "label": "Gmail",
+          "icon": "mail",
+          "action": "url",
+          "arg": "https://mail.google.com",
+          "accent": "rose"
+        },
+        {
+          "id": "github",
+          "label": "GitHub",
+          "icon": "github",
+          "action": "url",
+          "arg": "https://github.com",
+          "accent": "slate"
+        },
+        {
+          "id": "chatgpt",
+          "label": "ChatGPT",
+          "icon": "sparkles",
+          "action": "url",
+          "arg": "https://chatgpt.com",
+          "accent": "green"
+        },
+        {
+          "id": "claude-web",
+          "label": "Claude",
+          "icon": "sparkles",
+          "action": "url",
+          "arg": "https://claude.ai",
+          "accent": "amber"
+        },
+        {
+          "id": "prime",
+          "label": "Prime Video",
+          "icon": "film",
+          "action": "url",
+          "arg": "https://www.primevideo.com",
+          "accent": "blue"
+        },
+        {
+          "id": "drive",
+          "label": "Drive",
+          "icon": "hard-drive",
+          "action": "url",
+          "arg": "https://drive.google.com",
+          "accent": "blue"
+        },
+        {
+          "id": "calendar",
+          "label": "Calendar",
+          "icon": "calendar",
+          "action": "url",
+          "arg": "https://calendar.google.com",
+          "accent": "blue"
+        },
+        {
+          "id": "maps",
+          "label": "Maps",
+          "icon": "map-pin",
+          "action": "url",
+          "arg": "https://maps.google.com",
+          "accent": "green"
+        }
+      ]
+    }
+  ],
+  "idle": {
+    "dimAfter": 60,
+    "sleepAfter": 300
+  }
+}

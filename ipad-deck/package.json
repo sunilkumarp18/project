@@ -1,0 +1,20 @@
+{
+  "name": "ipad-deck",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Turn an idle iPad into a Stream Deck for this laptop: a local, touch-first web deck that drives media, volume, brightness, apps and scripts.",
+  "bin": {
+    "ipad-deck": "./bin/ipad-deck"
+  },
+  "scripts": {
+    "start": "bun src/cli.ts run",
+    "dev": "bun src/cli.ts run",
+    "doctor": "bun src/cli.ts doctor",
+    "test": "bun test"
+  },
+  "engines": {
+    "bun": ">=1.1.0"
+  },
+  "license": "MIT"
+}
