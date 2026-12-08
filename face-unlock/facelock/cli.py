@@ -6,7 +6,17 @@ import argparse
 import shutil
 import sys
 
-from . import __version__, doctor as doctor_mod, hardware, howdy, installer, liveness, pam, selftest
+from . import (
+    __version__,
+    doctor as doctor_mod,
+    hardware,
+    howdy,
+    installer,
+    keyboard,
+    liveness,
+    pam,
+    selftest,
+)
 from .common import Root, bold, dim, error, heading, note, require_root, run_live, say, warn
 
 
@@ -233,7 +243,12 @@ def cmd_enroll(args) -> int:
     for run in range(1, args.count + 1):
         say()
         say(bold(f"model {run}/{args.count}"))
+        keyboard.scanning()
         code = run_live([binary, "-U", _user(), "add"])
+        if code == 0:
+            keyboard.success()
+        else:
+            keyboard.failure()
         if code != 0:
             error(f"howdy add exited with {code}")
             return code
@@ -261,12 +276,15 @@ def cmd_test(args) -> int:
     note("your real login/sudo files are untouched")
     note("Look at the camera. If the face is not recognised, type your password.")
     say()
+    keyboard.scanning()
     code = run_live(["pamtester", "face-unlock-test", _user(), "authenticate"])
     say()
     if code == 0:
+        keyboard.success()
         say("  authenticated")
         note("Now try the real thing: sudo -k; sudo -v")
     else:
+        keyboard.failure()
         say("  not authenticated")
         note("Check: sudo howdy test   (camera, detection, comparison)")
         note("Check: tail -n 20 /var/log/auth.log")
