@@ -136,6 +136,10 @@ function vibrate(pattern) {
   }
 }
 
+function reducedMotion() {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+}
+
 let toastTimer = 0;
 function toast(message, bad = false) {
   toastEl.textContent = message;
@@ -143,6 +147,22 @@ function toast(message, bad = false) {
   toastEl.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2300);
+}
+
+/* -- light under the finger --------------------------------------------- */
+
+/** Move a key's soft light to the point that was touched. */
+function aimTile(button, x, y) {
+  const rect = button.getBoundingClientRect();
+  button.style.setProperty("--spot-x", `${((x - rect.left) / Math.max(1, rect.width)) * 100}%`);
+  button.style.setProperty("--spot-y", `${((y - rect.top) / Math.max(1, rect.height)) * 100}%`);
+}
+
+function lightTile(button, x, y) {
+  aimTile(button, x, y);
+  button.classList.add("lit");
+  clearTimeout(button._litTimer);
+  button._litTimer = setTimeout(() => button.classList.remove("lit"), 560);
 }
 
 function setLed(state) {
@@ -424,6 +444,33 @@ function renderStatsPage() {
     </section>`;
 }
 
+/** Count a number up or down from the value already on screen. */
+function countTo(node, value, decimals = 0) {
+  if (!node) return;
+  cancelAnimationFrame(node._countFrame);
+  const next = value == null ? NaN : Number(value);
+  if (!Number.isFinite(next)) {
+    node.textContent = "—";
+    delete node.dataset.value;
+    return;
+  }
+  const format = (number) => String(Number(number.toFixed(decimals)));
+  const from = Number(node.dataset.value);
+  node.dataset.value = String(next);
+  if (!Number.isFinite(from) || reducedMotion() || Math.abs(next - from) < 0.05) {
+    node.textContent = format(next);
+    return;
+  }
+  const start = performance.now();
+  const step = (now) => {
+    const progress = Math.min(1, (now - start) / 450);
+    const eased = 1 - (1 - progress) ** 3;
+    node.textContent = format(from + (next - from) * eased);
+    if (progress < 1) node._countFrame = requestAnimationFrame(step);
+  };
+  node._countFrame = requestAnimationFrame(step);
+}
+
 function paintStats(data) {
   if (!data?.ok || !data.stats) return;
   const stats = data.stats;
@@ -431,9 +478,12 @@ function paintStats(data) {
     const node = grid.querySelector(`[data-stat="${name}"]`);
     if (node) node.textContent = value;
   };
-  set("cpu-temp", stats.cpuTemp == null ? "—" : Math.round(stats.cpuTemp));
-  set("cpu-load", stats.cpuLoad ?? 0);
-  set("gpu-temp", stats.gpuTemp == null ? "—" : Math.round(stats.gpuTemp));
+  const count = (name, value, decimals = 0) => {
+    countTo(grid.querySelector(`[data-stat="${name}"]`), value, decimals);
+  };
+  count("cpu-temp", stats.cpuTemp);
+  count("cpu-load", stats.cpuLoad ?? 0);
+  count("gpu-temp", stats.gpuTemp);
   const gpuNote = grid.querySelector('[data-stat="gpu-note"]');
   if (gpuNote) {
     gpuNote.textContent = stats.gpuTemp == null
@@ -448,10 +498,10 @@ function paintStats(data) {
             ? "driver sensor"
             : "thermal sensor";
   }
-  set("ram-used", stats.ramUsedGb ?? 0);
-  set("ram-total", stats.ramTotalGb ?? 0);
-  set("ram-percent", stats.ramPercent ?? 0);
-  set("battery-percent", stats.battery?.percent == null ? "—" : stats.battery.percent);
+  count("ram-used", stats.ramUsedGb ?? 0, 1);
+  count("ram-total", stats.ramTotalGb ?? 0, 1);
+  count("ram-percent", stats.ramPercent ?? 0);
+  count("battery-percent", stats.battery?.percent);
   const batteryTime = grid.querySelector('[data-stat="battery-time"]');
   if (batteryTime) {
     batteryTime.textContent = stats.battery?.charging ? "charging" : stats.battery?.minutes != null ? `${minutesText(stats.battery.minutes)} left` : "time unavailable";
@@ -774,10 +824,6 @@ function renderDimMedia() {
 const ANIM_MS = 1100;
 const STORY_TIMEOUT = 1500;
 
-function reducedMotion() {
-  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
-}
-
 /** Resolve when every part of the tile's drawing is finished, pseudo-elements included. */
 function storyFinished(button) {
   if (reducedMotion()) return Promise.resolve();
@@ -947,6 +993,13 @@ async function fire(tile, button) {
   if (S.inflight.has(tile.id)) return;
   S.inflight.add(tile.id);
   button.classList.add("pressed");
+  // A tap springs back at once. Opening a browser can take a second, and the
+  // key must not stay small while the laptop works. A held key keeps its
+  // pressed look until the finger lifts.
+  if (!button.classList.contains("holding")) {
+    clearTimeout(button._pressTimer);
+    button._pressTimer = setTimeout(() => button.classList.remove("pressed"), 90);
+  }
   vibrate(8);
   const waitsForStory = tile.action === "lock" || tile.action === "sleep";
   // Stateful keys draw after the result, so a stale two-second status cannot
@@ -1088,6 +1141,7 @@ grid.addEventListener("pointerdown", (event) => {
   if (!button) return;
   const tile = S.tiles.get(button.dataset.id);
   if (!tile) return;
+  lightTile(button, event.clientX, event.clientY);
   if ((tile.action === "volume" || tile.action === "brightness") && (tile.arg === "up" || tile.arg === "down")) {
     startRepeat(tile, button, event);
     return;
@@ -1104,6 +1158,12 @@ grid.addEventListener("click", (event) => {
   const tile = S.tiles.get(button.dataset.id);
   if (!tile || tile.confirm) return;
   fire(tile, button);
+});
+
+grid.addEventListener("pointermove", (event) => {
+  if (event.pointerType !== "mouse") return;
+  const button = event.target.closest(".tile");
+  if (button) aimTile(button, event.clientX, event.clientY);
 });
 
 grid.addEventListener("contextmenu", (event) => event.preventDefault());

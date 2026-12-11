@@ -49,6 +49,12 @@ a Gemini spark, a Gmail flap, the Drive triangle and a Moodle cap. The drawing
 lives in its own layer, so the label never moves; `prefers-reduced-motion` turns
 the stories into a single frame.
 
+Around the keys the deck keeps a few quiet lights: a slow aurora drifts behind
+the grid, a soft spotlight lights the key where you touch it, the active page
+tab carries a moving band of light, and the numbers on Stats count up or down
+when a value changes. These lights are decoration only;
+`prefers-reduced-motion` turns off the aurora, the moving band and the count-up.
+
 **Sleep** asks for a press and hold (0.7 s), so a stray finger cannot suspend the
 laptop. The keyboard light is a plain tap: it writes the Nitro's four-zone
 brightness to 0 and back, preserving the colours, and holds it off against
@@ -234,7 +240,7 @@ Claude, Gemini, Gmail, Drive and Moodle).
 | `./bin/ipad-deck doctor [--config PATH]` | session, backlight, sound, radios, app installs, LAN, port |
 | `./bin/ipad-deck init-config [--force] [--stdout]` | write the editable deck file |
 | `./bin/ipad-deck install-service [--apply\|--remove] [--port 8777]` | systemd user unit |
-| `bun test` | 154 offline checks |
+| `bun test` | 155 offline checks |
 
 `doctor` never presses a key or writes the hardware. It exits 1 only for things
 that stop the deck working (invalid deck, no backlight, no LAN address, or a
@@ -280,7 +286,7 @@ port owned by another program); missing optional tools are reported as notes.
 | Apps | all twelve default app tiles installed, icons resolved from 128 to 1024 px |
 | Key injection | **unavailable**: no `ydotool`, no `xdotool`, no `wtype`; `keys` tiles say so |
 | Screenshots | not offered: GNOME Shell's screenshot DBus method is access-denied, and the portal version asks for a dialog on every press |
-| Tests | 154 pass (`bun test`) |
+| Tests | 155 pass (`bun test`) |
 
 ## How it works
 
@@ -321,7 +327,7 @@ ipad-deck/
 │   ├── service.ts         # systemd user unit
 │   ├── stats.ts           # /proc and /sys readers for the Stats page
 │   └── system.ts          # battery, volume, backlight, radios, GNOME, media
-├── test/                  # 154 checks, including a real server + WebSocket
+├── test/                  # 155 checks, including a real server + WebSocket
 ├── config.example.json    # the default deck, ready to copy
 └── package.json
 ```
