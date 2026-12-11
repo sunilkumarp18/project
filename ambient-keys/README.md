@@ -147,9 +147,10 @@ priority owns the keyboard. This mimic holds priority 40 at idle. The
 dashboard claims 100 for a notification wave, fan or charger edge, low
 battery and a hot end, so those take precedence; when the alert ends the
 dashboard drops its lease and this service repaints the screen colour.
-`lightOn` and `lightOff` only start and stop this service. With it off, the
-dashboard's idle layer returns without a restart: the blue battery bar, or
-the weather tint after a full charge.
+`lightOn` starts this service and switches the effect on, even when the last
+state was off after Fn+F9. `lightOff` switches the effect off and stops the
+service. With it off, the dashboard's idle layer returns without a restart:
+the blue battery bar, or the weather tint after a full charge.
 
 ## One-time key setup
 
