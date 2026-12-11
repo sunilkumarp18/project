@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  brightnessRaw,
+  brightnessTarget,
   clampPercent,
   parseBluetoothPowered,
   parseGsettingsBool,
@@ -59,11 +61,21 @@ describe("gnome settings parsing", () => {
 });
 
 describe("brightness clamp", () => {
-  test("never reaches zero", () => {
+  test("relative steps never reach zero", () => {
     expect(clampPercent(-3)).toBe(1);
     expect(clampPercent(0.4)).toBe(1);
     expect(clampPercent(101)).toBe(100);
     expect(clampPercent(Number.NaN)).toBe(1);
     expect(clampPercent(54.5)).toBe(55);
+  });
+
+  test("an absolute fader value reaches zero", () => {
+    expect(brightnessTarget(0)).toBe(0);
+    expect(brightnessTarget(0.4)).toBe(0);
+    expect(brightnessTarget(54.5)).toBe(55);
+    expect(brightnessTarget(101)).toBe(100);
+    expect(brightnessTarget(Number.NaN)).toBe(0);
+    expect(brightnessRaw(1000, 0)).toBe(0);
+    expect(brightnessRaw(1000, 55)).toBe(550);
   });
 });

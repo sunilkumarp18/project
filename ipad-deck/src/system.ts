@@ -10,7 +10,9 @@ import { readdir, readFile } from "node:fs/promises";
 import { hostname } from "node:os";
 
 import { exec } from "./exec.ts";
+import { KeyboardLight } from "./keyboard.ts";
 import * as mpris from "./mpris.ts";
+import * as power from "./profile.ts";
 import type { Status, VolumeStatus } from "./types.ts";
 
 const COLOR_SCHEME = ["org.gnome.desktop.interface", "color-scheme"] as const;
@@ -46,6 +48,16 @@ export function clampPercent(value: number): number {
   return Math.max(1, Math.min(100, Math.round(value)));
 }
 
+/** Absolute brightness may be 0 (off); relative steps still use 1 as their floor. */
+export function brightnessTarget(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+export function brightnessRaw(max: number, target: number): number {
+  return Math.max(0, Math.round((max * target) / 100));
+}
+
 export interface BrightnessDevice {
   name: string;
   max: number;
@@ -56,6 +68,7 @@ export interface BrightnessDevice {
 export class System {
   private cache = new Map<string, { at: number; value: unknown; inflight?: Promise<unknown> }>();
   private last: { at: number; value: Status } | null = null;
+  private readonly keyboardLight = new KeyboardLight();
 
   private async cached<T>(key: string, ttlMs: number, probe: () => Promise<T>): Promise<T | undefined> {
     const now = Date.now();
@@ -169,7 +182,11 @@ export class System {
   }
 
   async media(): Promise<Status["media"]> {
-    return this.cached("media", 2500, async () => mpris.state());
+    return this.cached("media", 1500, async () => mpris.state());
+  }
+
+  async performance(): Promise<Status["performance"]> {
+    return this.cached("performance", 5000, async () => power.profileStatus());
   }
 
   async toggles(): Promise<Status["toggles"]> {
@@ -190,13 +207,15 @@ export class System {
 
   async snapshot(force = false): Promise<Status> {
     if (!force && this.last && Date.now() - this.last.at < 900) return this.last.value;
-    const [battery, volume, brightness, wifi, bluetooth, media, toggles] = await Promise.all([
+    const [battery, volume, brightness, wifi, bluetooth, keyboard, media, performance, toggles] = await Promise.all([
       this.battery(),
       this.volume(),
       this.brightnessPercent(),
       this.wifi(),
       this.bluetooth(),
+      this.keyboard(),
       this.media(),
+      this.performance(),
       this.toggles(),
     ]);
     const status: Status = { at: new Date().toISOString(), machine: hostname() };
@@ -205,7 +224,9 @@ export class System {
     if (brightness != null) status.brightness = { percent: brightness };
     if (wifi) status.wifi = wifi;
     if (bluetooth) status.bluetooth = bluetooth;
+    if (keyboard) status.keyboard = keyboard;
     if (media) status.media = media;
+    if (performance) status.performance = performance;
     if (toggles) status.toggles = toggles;
     this.last = { at: Date.now(), value: status };
     return status;
@@ -242,6 +263,31 @@ export class System {
     };
   }
 
+  async setVolume(percent: number): Promise<{ ok: boolean; message: string }> {
+    const target = Math.max(0, Math.min(100, Math.round(Number.isFinite(percent) ? percent : 50)));
+    const result = await exec(
+      ["wpctl", "set-volume", "--limit", "1.0", "@DEFAULT_AUDIO_SINK@", `${target}%`],
+      { timeoutMs: 2500 },
+    );
+    if (!result.ok) return { ok: false, message: result.err || "wpctl refused the volume change" };
+    this.cache.delete("volume");
+    const after = await this.volume();
+    return { ok: true, message: after?.muted ? `Muted · Volume ${after.percent}%` : `Volume ${after?.percent ?? target}%` };
+  }
+
+  async cyclePerformance() {
+    const result = await power.cycleProfile();
+    if (result.ok) this.cache.delete("performance");
+    return result;
+  }
+
+  async setPerformance(profile: "quiet" | "balanced" | "turbo") {
+    const key = profile === "quiet" ? "power-saver" : profile === "turbo" ? "performance" : "balanced";
+    const result = await power.setProfile(key);
+    if (result.ok) this.cache.delete("performance");
+    return result;
+  }
+
   async volumeMute(mode: "mute" | "unmute" | "toggle" = "toggle"): Promise<{ ok: boolean; message: string }> {
     const value = mode === "toggle" ? "toggle" : mode === "mute" ? "1" : "0";
     const result = await exec(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", value], { timeoutMs: 2500 });
@@ -254,11 +300,11 @@ export class System {
   }
 
   async setBrightness(percent: number): Promise<{ ok: boolean; message: string; percent?: number }> {
-    const target = clampPercent(percent);
+    const target = brightnessTarget(percent);
     const devices = await this.brightnessDevices();
 
     for (const device of devices) {
-      const raw = Math.max(1, Math.round((device.max * target) / 100));
+      const raw = brightnessRaw(device.max, target);
       const result = await exec(
         [
           "gdbus",
@@ -296,7 +342,7 @@ export class System {
     }
 
     for (const device of devices) {
-      const raw = Math.max(1, Math.round((device.max * target) / 100));
+      const raw = brightnessRaw(device.max, target);
       try {
         await Bun.write(`/sys/class/backlight/${device.name}/brightness`, String(raw));
         this.cache.delete("brightness");
@@ -342,6 +388,28 @@ export class System {
 
   async toggleNightLight() {
     return this.toggleBoolean(NIGHT_LIGHT[0], NIGHT_LIGHT[1], "true", "false", "Night light");
+  }
+
+  async keyboard(): Promise<Status["keyboard"]> {
+    return this.cached("keyboard", 1500, async () => {
+      const reading = await this.keyboardLight.read();
+      return reading ? { on: reading.on, brightness: reading.brightness } : undefined;
+    });
+  }
+
+  async setKeyboardLight(mode: "toggle" | "on" | "off"): Promise<{ ok: boolean; message: string }> {
+    const result = await this.keyboardLight.apply(mode);
+    if (result.ok) {
+      this.cache.delete("keyboard");
+      this.last = null;
+    }
+    return result;
+  }
+
+  /** Restore the keyboard light and drop the lease when the deck stops. */
+  shutdown(): void {
+    this.keyboardLight.close();
+    this.invalidate();
   }
 
   async setWifi(on: boolean): Promise<{ ok: boolean; message: string }> {

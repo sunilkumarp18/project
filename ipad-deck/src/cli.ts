@@ -192,6 +192,7 @@ async function commandRun(values: Record<string, any>): Promise<number> {
       if (stopping) return;
       stopping = true;
       console.log("\n  closing the deck…");
+      system.shutdown();
       server.stop();
       void rm(SESSION_FILE, { force: true }).finally(() => resolveExit(0));
     };

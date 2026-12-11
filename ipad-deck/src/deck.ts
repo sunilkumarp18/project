@@ -3,10 +3,12 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { BROWSERS } from "./browsers.ts";
 import { ACTION_ARGS } from "./types.ts";
-import type { Accent, ActionKind, Deck, IdleRules, Page, Tile } from "./types.ts";
+import type { Accent, ActionKind, Deck, IdleRules, Page, Theme, Tile } from "./types.ts";
 
 const ACCENTS: Accent[] = ["slate", "blue", "green", "amber", "violet", "rose", "cyan"];
+const THEMES: Theme[] = ["classic"];
 
 export const ACTION_KINDS: ActionKind[] = [
   "volume",
@@ -15,6 +17,7 @@ export const ACTION_KINDS: ActionKind[] = [
   "toggle",
   "wifi",
   "bluetooth",
+  "keyboard",
   "lock",
   "sleep",
   "app",
@@ -22,6 +25,8 @@ export const ACTION_KINDS: ActionKind[] = [
   "command",
   "keys",
   "page",
+  "fader",
+  "performance",
 ];
 
 /**
@@ -31,25 +36,29 @@ export const ACTION_KINDS: ActionKind[] = [
  * ~/.config/ipad-deck/deck.json (see `ipad-deck init-config`).
  */
 export const DEFAULT_DECK: Deck = {
-  idle: { dimAfter: 60, sleepAfter: 300 },
+  theme: "classic",
+  idle: { dimAfter: 600, sleepAfter: 900 },
   pages: [
     {
       id: "desk",
       title: "Desk",
+      columns: 6,
       tiles: [
         { id: "vol-down", label: "Volume −", icon: "volume-1", action: "volume", arg: "down", step: 5, accent: "slate" },
         { id: "mute", label: "Mute", icon: "volume-x", action: "volume", arg: "toggle", accent: "slate" },
         { id: "vol-up", label: "Volume +", icon: "volume-2", action: "volume", arg: "up", step: 5, accent: "slate" },
         { id: "dim", label: "Dimmer", icon: "sun-down", action: "brightness", arg: "down", step: 10, accent: "amber" },
         { id: "bright", label: "Brighter", icon: "sun", action: "brightness", arg: "up", step: 10, accent: "amber" },
+        { id: "faders", label: "Faders", icon: "sliders", action: "fader", accent: "cyan" },
         { id: "prev", label: "Previous", icon: "skip-back", action: "media", arg: "previous", accent: "slate" },
         { id: "play", label: "Play / pause", icon: "play", action: "media", arg: "play_pause", accent: "green" },
         { id: "next", label: "Next", icon: "skip-forward", action: "media", arg: "next", accent: "slate" },
         { id: "dark", label: "Dark mode", icon: "moon", action: "toggle", arg: "dark_mode", accent: "violet" },
         { id: "night", label: "Night light", icon: "sunset", action: "toggle", arg: "night_light", accent: "amber" },
         { id: "focus", label: "Focus", icon: "bell-off", action: "toggle", arg: "dnd", accent: "violet" },
-        { id: "wifi", label: "Wi-Fi", icon: "wifi", action: "wifi", arg: "toggle", accent: "cyan", confirm: true },
-        { id: "lock", label: "Lock", icon: "lock", action: "lock", accent: "blue" },
+        { id: "kbd", label: "Keyboard light", icon: "keyboard", action: "keyboard", arg: "toggle", accent: "amber" },
+        { id: "power", label: "Power profile", icon: "gauge", action: "performance", arg: "cycle", accent: "green" },
+        { id: "lock", label: "Lock", icon: "unlock", action: "lock", accent: "blue" },
         { id: "files", label: "Files", action: "app", app: "org.gnome.Nautilus", accent: "slate" },
         { id: "sleep", label: "Sleep", icon: "power", action: "sleep", accent: "rose", confirm: true },
       ],
@@ -57,15 +66,18 @@ export const DEFAULT_DECK: Deck = {
     {
       id: "apps",
       title: "Apps",
+      columns: 4,
       tiles: [
         { id: "chrome", label: "Chrome", action: "app", app: "com.google.Chrome", accent: "blue" },
         { id: "brave", label: "Brave", action: "app", app: "brave_brave", accent: "rose" },
         { id: "firefox", label: "Firefox", action: "app", app: "firefox_firefox", accent: "amber" },
         { id: "code", label: "VS Code", action: "app", app: "code_code", accent: "blue" },
         { id: "editor", label: "Text Editor", action: "app", app: "org.gnome.TextEditor", accent: "slate" },
+        { id: "terminal", label: "Terminal", action: "app", app: "org.gnome.Ptyxis", accent: "green" },
         { id: "nautilus", label: "Files", action: "app", app: "org.gnome.Nautilus", accent: "slate" },
         { id: "settings", label: "Settings", action: "app", app: "org.gnome.Settings", accent: "slate" },
         { id: "calculator", label: "Calculator", action: "app", app: "org.gnome.Calculator", accent: "green" },
+        { id: "vlc", label: "VLC", action: "app", app: "vlc", accent: "amber" },
         { id: "claude", label: "Claude", action: "app", app: "com.anthropic.Claude", accent: "amber" },
         { id: "freebuff", label: "Freebuff", action: "app", app: "freebuff", accent: "violet" },
       ],
@@ -73,18 +85,26 @@ export const DEFAULT_DECK: Deck = {
     {
       id: "web",
       title: "Web",
+      columns: 4,
       tiles: [
-        { id: "youtube", label: "YouTube", icon: "youtube", action: "url", arg: "https://www.youtube.com", accent: "rose" },
-        { id: "whatsapp", label: "WhatsApp", icon: "message", action: "url", arg: "https://web.whatsapp.com", accent: "green" },
-        { id: "gmail", label: "Gmail", icon: "mail", action: "url", arg: "https://mail.google.com", accent: "rose" },
-        { id: "github", label: "GitHub", icon: "github", action: "url", arg: "https://github.com", accent: "slate" },
-        { id: "chatgpt", label: "ChatGPT", icon: "sparkles", action: "url", arg: "https://chatgpt.com", accent: "green" },
-        { id: "claude-web", label: "Claude", icon: "sparkles", action: "url", arg: "https://claude.ai", accent: "amber" },
-        { id: "prime", label: "Prime Video", icon: "film", action: "url", arg: "https://www.primevideo.com", accent: "blue" },
-        { id: "drive", label: "Drive", icon: "hard-drive", action: "url", arg: "https://drive.google.com", accent: "blue" },
-        { id: "calendar", label: "Calendar", icon: "calendar", action: "url", arg: "https://calendar.google.com", accent: "blue" },
-        { id: "maps", label: "Maps", icon: "map-pin", action: "url", arg: "https://maps.google.com", accent: "green" },
+        { id: "youtube", label: "YouTube", icon: "brand-youtube", action: "url", arg: "https://www.youtube.com", browser: "brave", accent: "rose" },
+        { id: "prime", label: "Prime Video", icon: "brand-prime", action: "url", arg: "https://www.primevideo.com", browser: "brave", accent: "blue" },
+        { id: "spotify", label: "Spotify", icon: "brand-spotify", action: "url", arg: "https://open.spotify.com/", browser: "brave", accent: "green" },
+        { id: "whatsapp", label: "WhatsApp", icon: "brand-whatsapp", action: "url", arg: "https://web.whatsapp.com", browser: "chrome", accent: "green" },
+        { id: "github", label: "GitHub", icon: "brand-github", action: "url", arg: "https://github.com", browser: "chrome", accent: "slate" },
+        { id: "chatgpt", label: "ChatGPT", icon: "brand-chatgpt", action: "url", arg: "https://chatgpt.com", browser: "chrome", accent: "green" },
+        { id: "claude-web", label: "Claude", icon: "brand-claude", action: "url", arg: "https://claude.ai", browser: "chrome", accent: "amber" },
+        { id: "gemini", label: "Gemini", icon: "brand-gemini", action: "url", arg: "https://gemini.google.com", browser: "chrome", accent: "violet" },
+        { id: "gmail", label: "Gmail", icon: "brand-gmail", action: "url", arg: "https://mail.google.com/mail/u/1/#inbox", browser: "chrome", accent: "rose" },
+        { id: "drive", label: "Drive", icon: "brand-drive", action: "url", arg: "https://drive.google.com/drive/u/1/home", browser: "chrome", accent: "blue" },
+        { id: "moodle", label: "Moodle", icon: "brand-moodle", action: "url", arg: "https://moodle.uni-siegen.de/my/", browser: "chrome", accent: "amber" },
       ],
+    },
+    {
+      id: "stats",
+      title: "Stats",
+      kind: "stats",
+      tiles: [],
     },
   ],
 };
@@ -124,6 +144,10 @@ function checkTile(tile: Tile, where: string, pageIds: Set<string>): void {
   if (tile.label.length > 40) fail(`${where} (${tile.id}): label is longer than 40 characters`);
   if (!ACTION_KINDS.includes(tile.action)) fail(`${where} (${tile.id}): unknown action "${tile.action}"`);
   if (tile.accent && !ACCENTS.includes(tile.accent)) fail(`${where} (${tile.id}): unknown accent "${tile.accent}"`);
+  if (tile.browser != null) {
+    if (tile.action !== "url") fail(`${where} (${tile.id}): browser is only for url tiles`);
+    if (!BROWSERS.includes(tile.browser)) fail(`${where} (${tile.id}): browser must be ${BROWSERS.join(", ")}`);
+  }
   if (tile.step != null && (!Number.isFinite(tile.step) || tile.step < 1 || tile.step > 50)) {
     fail(`${where} (${tile.id}): step must be between 1 and 50`);
   }
@@ -180,8 +204,15 @@ export function validateDeck(value: unknown): Deck {
     if (page.columns != null && (!Number.isInteger(page.columns) || page.columns < 2 || page.columns > 8)) {
       fail(`page "${page.id}": columns must be between 2 and 8`);
     }
-    if (!Array.isArray(page.tiles) || page.tiles.length === 0) fail(`page "${page.id}" has no tiles`);
-    if (page.tiles.length > 30) fail(`page "${page.id}" has more than 30 tiles`);
+    if (page.kind != null && page.kind !== "stats") fail(`page "${page.id}": unknown kind`);
+    if (!Array.isArray(page.tiles)) fail(`page "${page.id}" has no tile list`);
+    if (page.kind === "stats") {
+      if (page.tiles.length > 0) fail(`page "${page.id}": a stats page has no tiles`);
+    } else if (page.tiles.length === 0) {
+      fail(`page "${page.id}" has no tiles`);
+    } else if (page.tiles.length > 30) {
+      fail(`page "${page.id}" has more than 30 tiles`);
+    }
   }
 
   const seen = new Map<string, string>();
@@ -217,7 +248,12 @@ export function validateDeck(value: unknown): Deck {
   }
   if (idle.sleepAfter <= idle.dimAfter) fail("idle.sleepAfter must be larger than idle.dimAfter");
 
-  return { pages: raw.pages as Page[], idle };
+  const themeInput = (raw as { theme?: unknown }).theme ?? "classic";
+  if (typeof themeInput !== "string" || !THEMES.includes(themeInput as Theme)) {
+    fail(`theme must be ${THEMES.join(" or ")}`);
+  }
+
+  return { theme: themeInput as Theme, pages: raw.pages as Page[], idle };
 }
 
 export async function loadDeck(path?: string): Promise<Deck> {
