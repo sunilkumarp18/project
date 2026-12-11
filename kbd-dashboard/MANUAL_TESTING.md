@@ -18,9 +18,11 @@ cd "$KD"
 ./kbd-dashboard status
 ```
 
-`lightOn` and `lightOff` are your aliases for
-`systemctl --user start|stop ambient-keys`. If the aliases are not loaded in
-the current shell, use the `systemctl` commands shown instead.
+`lightOn` and `lightOff` are your shell functions for starting ambient-keys
+and switching the effect on, and for switching it off and stopping it. They
+are loaded from `~/.custom`. If they are not loaded in the current shell,
+run `source ~/.custom` first; `systemctl --user start ambient-keys` alone
+starts the daemon in its last on/off state, which can be off after Fn+F9.
 
 **The red danger blink is deliberately slow now:** three 0.45 s red bursts
 with 0.40 s gaps, about **2.15 s** in total. Watch for that timing in the
@@ -102,7 +104,7 @@ or the terminal closes.
 
 ```bash
 cd "$KD"
-lightOff                              # or: systemctl --user stop ambient-keys
+lightOff                              # switches the effect off and stops it
 systemctl --user stop kbd-dashboard
 (
   trap 'systemctl --user start kbd-dashboard; rm -f /tmp/kbd-low.toml' EXIT INT TERM HUP
@@ -459,7 +461,8 @@ cd "$AK"
 `ambient-keys doctor` exits 1 while the mimic is installed but intentionally
 stopped; it prints `ambient-keys.service is installed but disabled and not
 running`. That is the service check, not a hardware failure. `lightOn` starts
-it, and the hardware rows above that line are the real capability report.
+it and switches it on, and the hardware rows above that line are the real
+capability report.
 
 To see the demo colours on the keyboard, stop the ambient service first if it
 is running, then run the demo and press Ctrl+C:
@@ -474,7 +477,7 @@ Now the live service and the dashboard together:
 
 ```bash
 cd "$KD"
-lightOn                      # or: systemctl --user start ambient-keys
+lightOn                      # starts the service and switches the effect on
 sleep 3
 ./kbd-dashboard status --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["ambient"]); print(d["frame"])'
 ```
@@ -503,7 +506,7 @@ Open <http://127.0.0.1:8778/> for the **Brighter** / **Dimmer · off** /
 **Turn off** buttons. Finally:
 
 ```bash
-lightOff                     # or: systemctl --user stop ambient-keys
+lightOff                     # switches the effect off and stops the service
 sleep 2
 ./kbd-dashboard status
 ```
@@ -571,7 +574,7 @@ repaint over the static test. Stop the mimic **and** the service, test the
 four zones, then start the service again:
 
 ```bash
-lightOff                          # or: systemctl --user stop ambient-keys
+lightOff                          # switches the effect off and stops it
 systemctl --user stop kbd-dashboard
 cd "$KD"
 

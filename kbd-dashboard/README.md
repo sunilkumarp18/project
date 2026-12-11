@@ -131,9 +131,9 @@ same hardware attribute. They now share a 0.6 s lease in
 together. The mimic owns the keyboard at idle. A notification wave,
 fan/charger edge, low battery or hot end claims a higher-priority lease and
 takes over; when it ends the dashboard drops its lease and the mimic
-repaints the screen colour. `lightOff` stops the mimic only, so the
-dashboard's idle layer returns within a second without restarting it: the
-battery bar.
+repaints the screen colour. `lightOff` switches the mimic off and stops it,
+so the dashboard's idle layer returns within a second without restarting it:
+the battery bar.
 
 ## Quick start
 
