@@ -152,9 +152,18 @@ body {
 
 .tab[aria-selected="true"] {
   color: var(--ink);
-  background: rgba(255, 255, 255, 0.07);
-  border-color: rgba(255, 255, 255, 0.09);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  border-color: transparent;
+  background:
+    linear-gradient(180deg, rgba(46, 55, 72, 0.92), rgba(32, 39, 52, 0.92)) padding-box,
+    linear-gradient(100deg, rgba(120, 165, 235, 0.26) 34%, rgba(175, 212, 255, 0.95) 50%, rgba(120, 165, 235, 0.26) 66%) border-box;
+  background-size: 100% 100%, 260% 100%;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 18px rgba(90, 150, 255, 0.14);
+  animation: tab-sheen 7s linear infinite;
+}
+
+@keyframes tab-sheen {
+  from { background-position: 0 0, 160% 0; }
+  to { background-position: 0 0, -160% 0; }
 }
 
 .meters {
@@ -258,6 +267,8 @@ body {
 .tile {
   position: relative;
   appearance: none;
+  --spot-x: 50%;
+  --spot-y: 40%;
   border: 1px solid var(--tile-line, rgba(255, 255, 255, 0.085));
   border-radius: var(--radius);
   margin: 0;
@@ -2472,6 +2483,101 @@ body {
 
 .stats-foot { display: flex; justify-content: space-between; gap: 16px; padding: 0 3px; color: rgba(140, 151, 170, 0.75); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
 .stats-foot strong { color: var(--ink); font-weight: 600; }
+
+/* -- light and motion ---------------------------------------------------
+   Decoration only, in the spirit of ReactBits: a slow aurora behind the
+   keys, a soft spotlight under the finger, a moving light on the active
+   tab and a shimmer on the now-playing label. No press, state or layout
+   depends on any of it. */
+
+.app::before {
+  content: "";
+  position: absolute;
+  inset: -22%;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(42% 52% at 20% 24%, rgba(76, 141, 255, 0.16), transparent 66%),
+    radial-gradient(40% 48% at 82% 74%, rgba(166, 132, 255, 0.15), transparent 66%),
+    radial-gradient(34% 42% at 58% 12%, rgba(61, 220, 151, 0.08), transparent 66%);
+  animation: aurora-drift 48s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+@keyframes aurora-drift {
+  0% { transform: translate3d(-1.5%, -1%, 0) scale(1); }
+  50% { transform: translate3d(1.5%, 2%, 0) scale(1.06); }
+  100% { transform: translate3d(-0.5%, 2.5%, 0) scale(1.02); }
+}
+
+.tile::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    160px circle at var(--spot-x) var(--spot-y),
+    color-mix(in srgb, var(--tile-glow, #fff) 36%, transparent),
+    transparent 72%);
+  transition: opacity 220ms ease;
+}
+
+.tile.lit::after { opacity: 1; }
+
+@media (hover: hover) {
+  .tile:hover:not(.lit)::after { opacity: 0.45; }
+}
+
+/* The saver glows with an opacity pulse on a still gradient, not with an
+   animated text-shadow: that would repaint a 190 px clock all night. The
+   aurora and the tab sheen wait while the clock covers them. */
+.dim-clock { position: relative; isolation: isolate; }
+
+.dim-clock::before {
+  content: "";
+  position: absolute;
+  inset: -22% -14%;
+  z-index: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(closest-side, rgba(160, 200, 255, 0.2), transparent 72%);
+  opacity: 0.5;
+  animation: clock-glow 9s ease-in-out infinite;
+}
+
+.dim-clock-time,
+.dim-clock-period { position: relative; z-index: 1; }
+
+@keyframes clock-glow {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 1; }
+}
+
+.app[data-idle="dim"]::before,
+.app[data-idle="sleep"]::before {
+  animation-play-state: paused;
+  will-change: auto;
+}
+
+.app[data-idle="dim"] .tab[aria-selected="true"],
+.app[data-idle="sleep"] .tab[aria-selected="true"] { animation-play-state: paused; }
+
+.dim-media[data-playing="true"] #dim-media-state {
+  background: linear-gradient(100deg, rgba(126, 226, 240, 0.62) 32%, #f4ffff 50%, rgba(126, 226, 240, 0.62) 68%);
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: label-sheen 5.5s linear infinite;
+}
+
+@keyframes label-sheen {
+  from { background-position: 140% 0; }
+  to { background-position: -140% 0; }
+}
 
 /* -- idle now playing --------------------------------------------------- */
 

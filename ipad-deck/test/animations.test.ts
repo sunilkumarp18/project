@@ -6,6 +6,7 @@ import { DEFAULT_DECK } from "../src/deck.ts";
 const root = new URL("../", import.meta.url);
 const app = await readFile(new URL("public/app.js", root), "utf8");
 const css = await readFile(new URL("public/app.css", root), "utf8");
+const page = await readFile(new URL("public/index.html", root), "utf8");
 
 describe("key stories", () => {
   test("every animation name in app.js has a CSS rule", () => {
@@ -40,6 +41,23 @@ describe("key stories", () => {
     expect(css).not.toContain("@keyframes moon-set");
     expect(css).toContain('.tile[data-anim="moon-rise"] .anim-ghost');
     expect(css).toContain("@keyframes stars-light");
+  });
+
+  test("the touch light and the stat counters work, and a missing sensor is a dash", () => {
+    expect(app).toContain("function lightTile");
+    expect(app).toContain("function countTo");
+    expect(app).toContain("--spot-x");
+    expect(css).toContain(".tile.lit::after");
+    expect(css).toContain("@keyframes aurora-drift");
+    expect(css).toContain("@keyframes tab-sheen");
+    expect(css).toContain("@keyframes clock-glow");
+    // A missing sensor is a dash, never 0 (Number(null) is 0).
+    expect(app).toContain("value == null ? NaN : Number(value)");
+    // The touch sparkle was removed on request; it must not come back.
+    expect(app).not.toContain("sparkBurst");
+    expect(css).not.toContain("spark-fly");
+    expect(css).not.toContain(".spark-burst");
+    expect(page).not.toContain('id="sparks"');
   });
 
   test("lock and sleep wait for the drawing, and not for reduced-motion users", () => {
