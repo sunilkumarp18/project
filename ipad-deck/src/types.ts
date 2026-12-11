@@ -1,5 +1,9 @@
 /** A deck tile: one key of the virtual Stream Deck. */
+export type Theme = "classic";
+
 export type Accent = "slate" | "blue" | "green" | "amber" | "violet" | "rose" | "cyan";
+
+export type Browser = "default" | "chrome" | "brave" | "firefox";
 
 export type ActionKind =
   | "volume"
@@ -8,13 +12,16 @@ export type ActionKind =
   | "toggle"
   | "wifi"
   | "bluetooth"
+  | "keyboard"
   | "lock"
   | "sleep"
   | "app"
   | "url"
   | "command"
   | "keys"
-  | "page";
+  | "page"
+  | "fader"
+  | "performance";
 
 export interface Tile {
   /** Stable id used by the browser when it presses the key. */
@@ -30,18 +37,20 @@ export interface Tile {
   arg?: string;
   /** Page tiles may name their target here instead of in `arg`. */
   page?: string;
+  /** URL tiles only: open in a named browser instead of the desktop default. */
+  browser?: Browser;
   /** Volume/brightness step in percent. */
   step?: number;
   /** The iPad asks for a press-and-hold before running it. */
   confirm?: boolean;
   accent?: Accent;
-  /** Target page id when action is "page". */
-  page?: string;
 }
 
 export interface Page {
   id: string;
   title: string;
+  /** A stats page is a live dashboard, not a grid of keys. */
+  kind?: "stats";
   /** Override the automatic grid (5 landscape, 4 portrait). */
   columns?: number;
   tiles: Tile[];
@@ -55,6 +64,7 @@ export interface IdleRules {
 }
 
 export interface Deck {
+  theme: Theme;
   pages: Page[];
   idle: IdleRules;
 }
@@ -79,6 +89,15 @@ export interface MediaStatus {
   playing: boolean;
   title: string;
   artist: string;
+  /** Album or series name, when the player shares one. */
+  album?: string;
+  /** MPRIS art URL, usually file:// or https://. The deck proxies it. */
+  artUrl?: string;
+  /** Track length and current position, in microseconds. */
+  lengthUs?: number;
+  positionUs?: number;
+  /** MPRIS object path used by SetPosition. */
+  trackId?: string;
 }
 
 export interface Status {
@@ -89,7 +108,9 @@ export interface Status {
   brightness?: { percent: number };
   wifi?: WifiStatus;
   bluetooth?: { enabled: boolean };
+  keyboard?: { on: boolean; brightness: number };
   media?: MediaStatus;
+  performance?: { key: "power-saver" | "balanced" | "performance"; label: string; available: boolean };
   toggles?: {
     dark_mode: boolean;
     dnd: boolean;
@@ -116,6 +137,7 @@ export const ACTION_ARGS: Record<ActionKind, readonly string[]> = {
   toggle: ["dark_mode", "dnd", "night_light"],
   wifi: ["toggle", "on", "off"],
   bluetooth: ["toggle", "on", "off"],
+  keyboard: ["toggle", "on", "off"],
   lock: [],
   sleep: [],
   app: [],
@@ -123,5 +145,6 @@ export const ACTION_ARGS: Record<ActionKind, readonly string[]> = {
   command: [],
   keys: [],
   page: [],
+  fader: [],
+  performance: ["cycle", "quiet", "balanced", "turbo"],
 };
-

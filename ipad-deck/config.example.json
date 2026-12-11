@@ -1,8 +1,10 @@
 {
+  "theme": "classic",
   "pages": [
     {
       "id": "desk",
       "title": "Desk",
+      "columns": 6,
       "tiles": [
         {
           "id": "vol-down",
@@ -47,6 +49,13 @@
           "arg": "up",
           "step": 10,
           "accent": "amber"
+        },
+        {
+          "id": "faders",
+          "label": "Faders",
+          "icon": "sliders",
+          "action": "fader",
+          "accent": "cyan"
         },
         {
           "id": "prev",
@@ -97,18 +106,25 @@
           "accent": "violet"
         },
         {
-          "id": "wifi",
-          "label": "Wi-Fi",
-          "icon": "wifi",
-          "action": "wifi",
+          "id": "kbd",
+          "label": "Keyboard light",
+          "icon": "keyboard",
+          "action": "keyboard",
           "arg": "toggle",
-          "accent": "cyan",
-          "confirm": true
+          "accent": "amber"
+        },
+        {
+          "id": "power",
+          "label": "Power profile",
+          "icon": "gauge",
+          "action": "performance",
+          "arg": "cycle",
+          "accent": "green"
         },
         {
           "id": "lock",
           "label": "Lock",
-          "icon": "lock",
+          "icon": "unlock",
           "action": "lock",
           "accent": "blue"
         },
@@ -132,6 +148,7 @@
     {
       "id": "apps",
       "title": "Apps",
+      "columns": 4,
       "tiles": [
         {
           "id": "chrome",
@@ -169,6 +186,13 @@
           "accent": "slate"
         },
         {
+          "id": "terminal",
+          "label": "Terminal",
+          "action": "app",
+          "app": "org.gnome.Ptyxis",
+          "accent": "green"
+        },
+        {
           "id": "nautilus",
           "label": "Files",
           "action": "app",
@@ -190,6 +214,13 @@
           "accent": "green"
         },
         {
+          "id": "vlc",
+          "label": "VLC",
+          "action": "app",
+          "app": "vlc",
+          "accent": "amber"
+        },
+        {
           "id": "claude",
           "label": "Claude",
           "action": "app",
@@ -208,92 +239,118 @@
     {
       "id": "web",
       "title": "Web",
+      "columns": 4,
       "tiles": [
         {
           "id": "youtube",
           "label": "YouTube",
-          "icon": "youtube",
+          "icon": "brand-youtube",
           "action": "url",
           "arg": "https://www.youtube.com",
+          "browser": "brave",
           "accent": "rose"
+        },
+        {
+          "id": "prime",
+          "label": "Prime Video",
+          "icon": "brand-prime",
+          "action": "url",
+          "arg": "https://www.primevideo.com",
+          "browser": "brave",
+          "accent": "blue"
+        },
+        {
+          "id": "spotify",
+          "label": "Spotify",
+          "icon": "brand-spotify",
+          "action": "url",
+          "arg": "https://open.spotify.com/",
+          "browser": "brave",
+          "accent": "green"
         },
         {
           "id": "whatsapp",
           "label": "WhatsApp",
-          "icon": "message",
+          "icon": "brand-whatsapp",
           "action": "url",
           "arg": "https://web.whatsapp.com",
+          "browser": "chrome",
           "accent": "green"
-        },
-        {
-          "id": "gmail",
-          "label": "Gmail",
-          "icon": "mail",
-          "action": "url",
-          "arg": "https://mail.google.com",
-          "accent": "rose"
         },
         {
           "id": "github",
           "label": "GitHub",
-          "icon": "github",
+          "icon": "brand-github",
           "action": "url",
           "arg": "https://github.com",
+          "browser": "chrome",
           "accent": "slate"
         },
         {
           "id": "chatgpt",
           "label": "ChatGPT",
-          "icon": "sparkles",
+          "icon": "brand-chatgpt",
           "action": "url",
           "arg": "https://chatgpt.com",
+          "browser": "chrome",
           "accent": "green"
         },
         {
           "id": "claude-web",
           "label": "Claude",
-          "icon": "sparkles",
+          "icon": "brand-claude",
           "action": "url",
           "arg": "https://claude.ai",
+          "browser": "chrome",
           "accent": "amber"
         },
         {
-          "id": "prime",
-          "label": "Prime Video",
-          "icon": "film",
+          "id": "gemini",
+          "label": "Gemini",
+          "icon": "brand-gemini",
           "action": "url",
-          "arg": "https://www.primevideo.com",
-          "accent": "blue"
+          "arg": "https://gemini.google.com",
+          "browser": "chrome",
+          "accent": "violet"
+        },
+        {
+          "id": "gmail",
+          "label": "Gmail",
+          "icon": "brand-gmail",
+          "action": "url",
+          "arg": "https://mail.google.com/mail/u/1/#inbox",
+          "browser": "chrome",
+          "accent": "rose"
         },
         {
           "id": "drive",
           "label": "Drive",
-          "icon": "hard-drive",
+          "icon": "brand-drive",
           "action": "url",
-          "arg": "https://drive.google.com",
+          "arg": "https://drive.google.com/drive/u/1/home",
+          "browser": "chrome",
           "accent": "blue"
         },
         {
-          "id": "calendar",
-          "label": "Calendar",
-          "icon": "calendar",
+          "id": "moodle",
+          "label": "Moodle",
+          "icon": "brand-moodle",
           "action": "url",
-          "arg": "https://calendar.google.com",
-          "accent": "blue"
-        },
-        {
-          "id": "maps",
-          "label": "Maps",
-          "icon": "map-pin",
-          "action": "url",
-          "arg": "https://maps.google.com",
-          "accent": "green"
+          "arg": "https://moodle.uni-siegen.de/my/",
+          "browser": "chrome",
+          "accent": "amber"
         }
       ]
+    },
+    {
+      "id": "stats",
+      "title": "Stats",
+      "kind": "stats",
+      "tiles": []
     }
   ],
   "idle": {
-    "dimAfter": 60,
-    "sleepAfter": 300
+    "dimAfter": 600,
+    "sleepAfter": 900
   }
 }

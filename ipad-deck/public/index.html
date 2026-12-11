@@ -17,7 +17,6 @@
 </head>
 <body>
   <div id="app" class="app" data-view="loading" data-idle="awake">
-
     <header class="bar">
       <div class="identity">
         <span class="led" id="led" data-state="off" aria-hidden="true"></span>
@@ -26,6 +25,13 @@
       </div>
       <nav class="tabs" id="tabs" aria-label="Deck pages"></nav>
       <div class="meters" id="meters"></div>
+      <button type="button" class="saver-button" id="saver-button"
+              title="Show clock and now playing" aria-label="Show clock and now playing">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
+             stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
+        </svg>
+      </button>
     </header>
 
     <main class="stage" id="stage">
@@ -56,9 +62,54 @@
       <span class="build" id="build"></span>
     </footer>
 
+    <section class="fader" id="fader" hidden aria-label="Touch faders">
+      <div class="fader-card">
+        <header class="fader-head">
+          <div>
+            <p class="eyebrow">touch faders</p>
+            <h2>Set the room</h2>
+          </div>
+          <button type="button" class="fader-close" id="fader-close" aria-label="Close faders">Done</button>
+        </header>
+        <label class="fader-row" for="fader-volume">
+          <span>Volume</span>
+          <output id="fader-volume-value">--%</output>
+        </label>
+        <input class="fader-range" id="fader-volume" type="range" min="0" max="100" step="1" value="50">
+        <label class="fader-row" for="fader-brightness">
+          <span>Brightness</span>
+          <output id="fader-brightness-value">--%</output>
+        </label>
+        <input class="fader-range" id="fader-brightness" type="range" min="0" max="100" step="1" value="50">
+        <p class="fader-note">Each slider sends its exact value when you let go.</p>
+      </div>
+    </section>
+
     <div class="dim" id="dim" aria-hidden="true">
-      <div class="dim-clock" id="dim-clock">--:--</div>
-      <div class="dim-date" id="dim-date"></div>
+      <img class="dim-wash" id="dim-wash" alt="" aria-hidden="true" hidden>
+      <div class="dim-content">
+        <div class="dim-time-block">
+          <div class="dim-clock" id="dim-clock" aria-label="--:--">
+            <span class="dim-clock-time" id="dim-clock-time">--:--</span>
+            <span class="dim-clock-period" id="dim-clock-period" aria-hidden="true"></span>
+          </div>
+          <div class="dim-date" id="dim-date"></div>
+        </div>
+        <div class="dim-media" id="dim-media" hidden>
+          <div class="dim-art-wrap">
+            <img class="dim-art" id="dim-art" alt="">
+            <span class="dim-art-fallback" id="dim-art-fallback" aria-hidden="true"></span>
+          </div>
+          <div class="dim-track">
+            <span class="dim-media-label">
+              <span class="dim-eq" aria-hidden="true"></span>
+              <span id="dim-media-state">now playing</span>
+            </span>
+            <span class="dim-title" id="dim-title">--</span>
+            <span class="dim-artist" id="dim-artist"></span>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>

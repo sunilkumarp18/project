@@ -8,15 +8,25 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { hostname as osHostname } from "node:os";
+import { fileURLToPath } from "node:url";
 
 import type { ActionRunner } from "./actions.ts";
 import type { Applications } from "./apps.ts";
 import type { Auth } from "./auth.ts";
 import { cookieHeader } from "./auth.ts";
 import { tilesById } from "./deck.ts";
+import * as mpris from "./mpris.ts";
+import { lookupPoster } from "./poster.ts";
+import { StatsCollector } from "./stats.ts";
 import type { System } from "./system.ts";
-import type { Deck, Status } from "./types.ts";
+import type { Deck, MediaStatus, Status } from "./types.ts";
 import { VERSION } from "./version.ts";
+
+export interface MediaBridge {
+  artSource(): Promise<string | undefined>;
+  /** The current track, used to find a poster when MPRIS has no art. */
+  state?(): Promise<MediaStatus | undefined>;
+}
 
 export interface DeckServerOptions {
   deck: Deck;
@@ -24,6 +34,10 @@ export interface DeckServerOptions {
   system: System;
   actions: ActionRunner;
   apps: Applications;
+  /** Injectable for tests; production uses the real MPRIS bridge. */
+  media?: MediaBridge;
+  /** Injectable show-poster lookup; production uses TVmaze. */
+  poster?: (title: string) => Promise<string | undefined>;
   host?: string;
   port?: number;
   hostname?: string;
@@ -56,6 +70,7 @@ const STATIC_FILES: Record<string, { file: string; type: string; cache: string }
   "/": { file: "index.html", type: "text/html; charset=utf-8", cache: "no-store" },
   "/index.html": { file: "index.html", type: "text/html; charset=utf-8", cache: "no-store" },
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8", cache: "no-cache" },
+  "/brand-icons.js": { file: "brand-icons.js", type: "text/javascript; charset=utf-8", cache: "no-cache" },
   "/app.css": { file: "app.css", type: "text/css; charset=utf-8", cache: "no-cache" },
   "/manifest.webmanifest": { file: "manifest.webmanifest", type: "application/manifest+json", cache: "no-cache" },
   "/favicon.svg": { file: "favicon.svg", type: "image/svg+xml", cache: "public, max-age=86400" },
@@ -84,6 +99,16 @@ class RollingLimit {
     this.hits.set(key, recent);
     return true;
   }
+}
+
+/** Read the image type from its first bytes; cover files often have no suffix. */
+export function imageType(bytes: Uint8Array): string | undefined {
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return "image/gif";
+  if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45) return "image/webp";
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d) return "image/bmp";
+  return undefined;
 }
 
 function json(body: unknown, init: ResponseInit = {}): Response {
@@ -128,6 +153,8 @@ export function createDeckServer(options: DeckServerOptions): DeckServer {
     system,
     actions,
     apps,
+    media = mpris,
+    poster = lookupPoster,
     publicDir = join(import.meta.dir, "..", "public"),
     log = () => undefined,
     tickMs = 2000,
@@ -138,6 +165,9 @@ export function createDeckServer(options: DeckServerOptions): DeckServer {
   const tiles = tilesById(deck);
   const clients = new Map<string, Client>();
   const pressLimit = new RollingLimit(30, 10_000);
+  const repeatLimit = new RollingLimit(180, 10_000);
+  const setLimit = new RollingLimit(80, 10_000);
+  const stats = new StatsCollector();
   const startedAt = new Date().toISOString();
   let lastStatus: Status | null = null;
   let queue: Promise<unknown> = Promise.resolve();
@@ -172,10 +202,11 @@ export function createDeckServer(options: DeckServerOptions): DeckServer {
   }
 
   async function statePayload(): Promise<Record<string, unknown>> {
+    const status = await currentStatus();
     return {
       ok: true,
       deck,
-      status: await currentStatus(),
+      status,
       presence: presence(),
       idle: deck.idle,
       server: { hostname, version: VERSION, startedAt },
@@ -226,14 +257,16 @@ export function createDeckServer(options: DeckServerOptions): DeckServer {
 
   async function handlePress(request: Request): Promise<Response> {
     if (!sameOrigin(request)) return json({ ok: false, error: "Cross-origin actions are not allowed" }, { status: 403 });
-    const ip = clientIp(request);
-    if (!pressLimit.take(ip)) {
-      return json({ ok: false, error: "Slow down: too many presses at once" }, { status: 429 });
-    }
     const body = await readJson(request);
     if (!body) return json({ ok: false, error: "Send {tile: id} as JSON" }, { status: 400 });
     const tile = tiles.get(String(body.tile ?? ""));
     if (!tile) return json({ ok: false, error: "Unknown tile" }, { status: 404 });
+    const ip = clientIp(request);
+    const repeat = (tile.action === "volume" || tile.action === "brightness") &&
+      (tile.arg === "up" || tile.arg === "down");
+    if (!(repeat ? repeatLimit : pressLimit).take(ip)) {
+      return json({ ok: false, error: "Slow down: too many presses at once" }, { status: 429 });
+    }
 
     const started = performance.now();
     const result = await serial(() => actions.run(tile));
@@ -250,6 +283,92 @@ export function createDeckServer(options: DeckServerOptions): DeckServer {
       page: result.page,
       status,
     });
+  }
+
+  async function handleSet(request: Request): Promise<Response> {
+    if (!sameOrigin(request)) return json({ ok: false, error: "Cross-origin actions are not allowed" }, { status: 403 });
+    if (!setLimit.take(clientIp(request))) {
+      return json({ ok: false, error: "Slow down: too many slider changes" }, { status: 429 });
+    }
+    const body = await readJson(request);
+    if (!body) return json({ ok: false, error: "Send {kind, percent} as JSON" }, { status: 400 });
+    const kind = String(body.kind ?? "");
+    const percent = Number(body.percent);
+    if (!["volume", "brightness"].includes(kind) || !Number.isFinite(percent) || percent < 0 || percent > 100) {
+      return json({ ok: false, error: "kind must be volume or brightness, and percent must be 0–100" }, { status: 400 });
+    }
+    const result = await serial(() =>
+      kind === "volume" ? system.setVolume(percent) : system.setBrightness(percent),
+    );
+    if (result.ok) system.invalidate();
+    const status = result.ok ? await currentStatus(true) : lastStatus ?? (await currentStatus());
+    if (result.ok) void broadcast();
+    return json({ ...result, status });
+  }
+
+  async function handleStats(): Promise<Response> {
+    const sample = await stats.sample();
+    return json({ ok: true, stats: sample, history: stats.history() });
+  }
+
+  /** Fetch a remote cover through the deck, so the iPad never loads a third party. */
+  async function remoteImage(source: string, cache: string): Promise<Response> {
+    if (!/^https?:/i.test(source)) {
+      return json({ ok: false, error: "Unsupported art source" }, { status: 404 });
+    }
+    try {
+      const response = await fetch(source, {
+        signal: AbortSignal.timeout(6000),
+        headers: { accept: "image/*" },
+      });
+      const type = response.headers.get("content-type") ?? "";
+      const size = Number(response.headers.get("content-length") ?? "0");
+      if (!response.ok || !type.startsWith("image/") || size > 8 * 1024 * 1024) {
+        return json({ ok: false, error: "No album art" }, { status: 404 });
+      }
+      const bytes = await response.arrayBuffer();
+      if (bytes.byteLength > 8 * 1024 * 1024) {
+        return json({ ok: false, error: "Art is too large" }, { status: 413 });
+      }
+      return new Response(bytes, {
+        headers: { "Content-Type": type, "Cache-Control": cache, ...SECURITY_HEADERS },
+      });
+    } catch {
+      return json({ ok: false, error: "No album art" }, { status: 404 });
+    }
+  }
+
+  async function handleArt(): Promise<Response> {
+    // A streaming title gets its show poster even when MPRIS supplies art,
+    // because a browser often sends its own square icon instead of the show.
+    // The client asks for this route for every track; the server chooses.
+    const now = await media.state?.().catch(() => undefined);
+    if (now?.title) {
+      const found = await poster(now.title);
+      if (found) return remoteImage(found, "private, max-age=600");
+    }
+    const source = await media.artSource();
+    if (!source) return json({ ok: false, error: "No album art" }, { status: 404 });
+    if (source.startsWith("file://")) {
+      let path: string;
+      try {
+        path = fileURLToPath(source);
+      } catch {
+        return json({ ok: false, error: "Bad art path" }, { status: 404 });
+      }
+      const file = Bun.file(path);
+      if (!(await file.exists())) return json({ ok: false, error: "No album art" }, { status: 404 });
+      const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+      const type = imageType(head) ?? (file.type?.startsWith("image/") ? file.type : "image/jpeg");
+      return new Response(Bun.file(path), {
+        headers: {
+          "Content-Type": type,
+          "Cache-Control": "no-store",
+          ...SECURITY_HEADERS,
+        },
+      });
+    }
+    return remoteImage(source, "no-store");
   }
 
   async function handleIcon(pathname: string): Promise<Response> {
@@ -314,6 +433,10 @@ export function createDeckServer(options: DeckServerOptions): DeckServer {
 
         if (path === "/api/state") return json(await statePayload());
 
+        if (path === "/api/stats") return handleStats();
+
+        if (path === "/api/art") return handleArt();
+
         if (path.startsWith("/api/icon/")) return handleIcon(path);
 
         return json({ ok: false, error: "Not found" }, { status: 404 });
@@ -321,6 +444,7 @@ export function createDeckServer(options: DeckServerOptions): DeckServer {
 
       if (method === "POST") {
         if (path === "/api/press") return handlePress(request);
+        if (path === "/api/set") return handleSet(request);
 
         return json({ ok: false, error: "Not found" }, { status: 404 });
       }

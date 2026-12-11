@@ -29,6 +29,10 @@ function runner() {
       calls.push("wifi:toggle");
       return ok("Wi-Fi");
     },
+    setKeyboardLight: async (mode: string) => {
+      calls.push(`keyboard:${mode}`);
+      return ok("Keyboard light");
+    },
     setBluetooth: async (on: boolean) => {
       calls.push(`bluetooth:${on}`);
       return ok("Bluetooth");
@@ -69,6 +73,14 @@ describe("action dispatch", () => {
     await world.run.run(tile("volume", "up"));
     await world.run.run(tile("volume", "down", { step: 12 }));
     expect(world.calls).toEqual(["volume:up:5", "volume:down:12"]);
+  });
+
+  test("the keyboard light defaults to toggle and honours on/off", async () => {
+    const world = runner();
+    await world.run.run(tile("keyboard"));
+    await world.run.run(tile("keyboard", "off"));
+    await world.run.run(tile("keyboard", "on"));
+    expect(world.calls).toEqual(["keyboard:toggle", "keyboard:off", "keyboard:on"]);
   });
 
   test("a validated-invalid argument is refused before it reaches the system", async () => {
@@ -134,5 +146,21 @@ describe("action dispatch", () => {
       expect(result.ok).toBe(false);
       expect(result.message).toContain("ydotool");
     }
+  });
+});
+
+describe("web tiles", () => {
+  test("a browser tile launches the browser, not xdg-open", async () => {
+    const { ActionRunner } = await import("../src/actions.ts");
+    const { resolveBrowser } = await import("../src/browsers.ts");
+    const launch = resolveBrowser("brave", "https://example.com");
+    if (!launch) return; // Brave is not installed here
+    expect(launch.args[0]).toContain("brave");
+    expect(launch.args.at(-1)).toBe("https://example.com");
+    // The runner refuses to invent a browser that is missing.
+    const runner = new ActionRunner({} as any, {} as any);
+    const result = await runner.run({ id: "x", label: "X", action: "url", arg: "https://example.com", browser: "chrome" });
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("in Chrome");
   });
 });

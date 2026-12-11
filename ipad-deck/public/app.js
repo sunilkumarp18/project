@@ -1,6 +1,8 @@
 /* ipad-deck — the iPad side. No framework, no build step: the laptop serves
    this file, the iPad renders it, and every press is one POST. */
 
+import { BRAND_ICONS } from "./brand-icons.js";
+
 const HOLD_MS = 700;
 
 const ICONS = {
@@ -18,7 +20,7 @@ const ICONS = {
   "bell-off": { body: '<path d="m3 3 18 18"/><path d="M18 8a6 6 0 0 0-9.3-5"/><path d="M6 8a6 6 0 0 1 .8-2.9"/><path d="M6 8c0 6-2 7-2 7h12"/><path d="M9.5 20a2.7 2.7 0 0 0 5 0"/>' },
   wifi: { body: '<path d="M2.5 9a15 15 0 0 1 19 0"/><path d="M5.5 12.5a10.5 10.5 0 0 1 13 0"/><path d="M8.5 16a6 6 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1"/>' },
   "wifi-off": { body: '<path d="m3 3 18 18"/><path d="M2.5 9a15 15 0 0 1 5.4-2.6"/><path d="M14.5 6.6A15 15 0 0 1 21.5 9"/><path d="M8.5 16a6 6 0 0 1 6-1"/><circle cx="12" cy="19.5" r="1"/>' },
-  lock: { body: '<rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><path d="M12 14v2"/>' },
+  unlock: { body: '<rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 7.5-2"/><path d="M12 14v2"/>' },
   folder: { body: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h8a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 19 19H5.5A2.5 2.5 0 0 1 3 16.5z"/>' },
   power: { body: '<path d="M12 3v9"/><path d="M7.5 6.5a7 7 0 1 0 9 0"/>' },
   youtube: { body: '<rect x="2.5" y="5.5" width="19" height="13" rx="4.5"/><path d="m10.5 9.5 5 2.5-5 2.5z"/>' },
@@ -28,8 +30,6 @@ const ICONS = {
   sparkles: { body: '<path d="m12 3 1.8 4.9L19 9.7l-5.2 1.8L12 16.4l-1.8-4.9L5 9.7l5.2-1.8z"/><path d="m18.5 15 .8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>' },
   film: { body: '<rect x="2.5" y="4.5" width="19" height="15" rx="3"/><path d="M7 4.5v15M17 4.5v15M2.5 9.5h19M2.5 14.5h19"/>' },
   "hard-drive": { body: '<rect x="3" y="5" width="18" height="6" rx="2"/><rect x="3" y="13" width="18" height="6" rx="2"/><path d="M7 8h.01M7 16h.01"/>' },
-  calendar: { body: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 10h18"/>' },
-  "map-pin": { body: '<path d="M12 21s7-5.3 7-11a7 7 0 1 0-14 0c0 5.7 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/>' },
   grid: { body: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>' },
   settings: { body: '<path d="M4 6h8M18 6h2M4 12h4M12 12h8M4 18h10M20 18h0"/><circle cx="15" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>' },
   calculator: { body: '<rect x="5" y="2.5" width="14" height="19" rx="3"/><path d="M8 7h8M8 12h2M12 12h2M16 12h.01M8 16h2M12 16h2M16 16h.01"/>' },
@@ -39,6 +39,9 @@ const ICONS = {
   bolt: { body: '<path d="M13 2 4 14h6l-1 8 9-12h-6z"/>', fill: true },
   check: { body: '<path d="m5 13 4 4L19 7"/>' },
   clock: { body: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>' },
+  keyboard: { body: '<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M6 13.5h.01M9.5 13.5h.01M13 13.5h.01M16.5 13.5h.01M8 16.5h8"/>' },
+  sliders: { body: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/>' },
+  gauge: { body: '<path d="M4 19a8 8 0 1 1 16 0"/><path d="M12 13l4-4"/><circle cx="12" cy="19" r="1.4"/>' },
 };
 
 const app = document.getElementById("app");
@@ -57,7 +60,25 @@ const build = document.getElementById("build");
 const toastEl = document.getElementById("toast");
 const led = document.getElementById("led");
 const dimClock = document.getElementById("dim-clock");
+const dimClockTime = document.getElementById("dim-clock-time");
+const dimClockPeriod = document.getElementById("dim-clock-period");
 const dimDate = document.getElementById("dim-date");
+const fader = document.getElementById("fader");
+const faderClose = document.getElementById("fader-close");
+const faderVolume = document.getElementById("fader-volume");
+const faderBrightness = document.getElementById("fader-brightness");
+const faderVolumeValue = document.getElementById("fader-volume-value");
+const faderBrightnessValue = document.getElementById("fader-brightness-value");
+const dim = document.getElementById("dim");
+const dimMedia = document.getElementById("dim-media");
+const dimArt = document.getElementById("dim-art");
+const dimArtFallback = document.getElementById("dim-art-fallback");
+const dimWash = document.getElementById("dim-wash");
+const dimMediaState = document.getElementById("dim-media-state");
+const saverButton = document.getElementById("saver-button");
+const dimTitle = document.getElementById("dim-title");
+const dimArtist = document.getElementById("dim-artist");
+dimArtFallback.textContent = "♪";
 
 const S = {
   deck: null,
@@ -77,11 +98,24 @@ const S = {
   inflight: new Set(),
   wakeLock: null,
   clockEl: null,
+  statsTimer: 0,
+  artKey: "",
+  artFailed: "",
+  artTrackKey: "",
+  artAttempts: 0,
+  artTimers: [],
+  lastPoll: 0,
+  statePolling: false,
+  saver: false,
 };
 
 /* -- small helpers ------------------------------------------------------ */
 
 function icon(name) {
+  const brand = BRAND_ICONS[name];
+  if (brand) {
+    return `<svg viewBox="${brand.viewBox}" aria-hidden="true" fill="none" stroke="none">${brand.body}</svg>`;
+  }
   const def = ICONS[name] || ICONS.grid;
   const paint = def.fill
     ? 'fill="currentColor" stroke="none"'
@@ -117,6 +151,17 @@ function setLed(state) {
 
 function timeText(date) {
   return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(date);
+}
+
+function clockParts(date) {
+  const parts = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).formatToParts(date);
+  const period = parts.find((part) => part.type === "dayPeriod")?.value ?? "";
+  const time = parts
+    .filter((part) => part.type !== "dayPeriod")
+    .map((part) => part.value)
+    .join("")
+    .trim();
+  return { time: time || timeText(date), period };
 }
 
 function dateText(date) {
@@ -161,6 +206,7 @@ async function boot() {
     renderTabs();
     goPage(0, 0);
     renderMeters();
+    renderDimMedia();
     startClock();
     connect();
   } catch (error) {
@@ -236,6 +282,7 @@ function goPage(index, direction) {
     tab.setAttribute("aria-selected", String(position === S.page));
   }
   renderGrid();
+  if (S.deck.pages[S.page]?.kind !== "stats") stopStats();
   if (direction) {
     grid.classList.remove("swap-left", "swap-right");
     void grid.offsetWidth;
@@ -244,8 +291,12 @@ function goPage(index, direction) {
 }
 
 function effectiveColumns(page) {
+  const portrait = window.innerHeight > window.innerWidth;
+  // A wide desk can carry six keys in landscape, but four is the most a
+  // portrait iPad should show without shrinking the labels.
+  if (portrait) return Math.min(page.columns ?? 4, 4);
   if (page.columns) return page.columns;
-  return window.innerHeight > window.innerWidth ? 4 : 5;
+  return 5;
 }
 
 function makeTile(tile) {
@@ -258,6 +309,7 @@ function makeTile(tile) {
   button.innerHTML = `
     <span class="tile-top"><span class="tile-icon"></span><span class="tile-led"></span></span>
     <span class="tile-bottom"><span class="tile-label"></span><span class="tile-value"></span></span>
+    <span class="tile-anim" aria-hidden="true"><span class="anim-shape"></span><span class="anim-ghost"></span></span>
     <span class="hold"><span class="hold-bar"></span></span>`;
   button.querySelector(".tile-label").textContent = tile.label;
 
@@ -282,7 +334,7 @@ function makeTile(tile) {
 
 function layoutGrid() {
   const page = S.deck.pages[S.page];
-  if (!page) return;
+  if (!page || page.kind === "stats") return;
   const columns = effectiveColumns(page);
   const rows = Math.max(1, Math.ceil(page.tiles.length / columns));
   const reference = Math.max(3, rows);
@@ -297,9 +349,145 @@ function layoutGrid() {
 function renderGrid() {
   const page = S.deck.pages[S.page];
   if (!page) return;
+  const statsPage = page.kind === "stats";
+  grid.classList.toggle("stats-view", statsPage);
+  if (statsPage) {
+    renderStatsPage();
+    startStats();
+    return;
+  }
+  stopStats();
   layoutGrid();
   grid.replaceChildren(...page.tiles.map(makeTile));
   renderTileValues();
+}
+
+function sparkline(values, ceiling = 100) {
+  const width = 240;
+  const height = 44;
+  const numbers = values.map(Number).filter(Number.isFinite);
+  if (numbers.length < 2) return `<svg viewBox="0 0 ${width} ${height}" aria-hidden="true"><path d="M0 ${height - 1}h${width}" class="spark-base"/></svg>`;
+  const max = Math.max(ceiling, ...numbers) * 1.08;
+  const step = width / (numbers.length - 1);
+  const points = numbers.map((value, index) => `${(index * step).toFixed(1)},${(height - (value / max) * (height - 4) - 2).toFixed(1)}`);
+  return `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true"><path class="spark-base" d="M0 ${height - 1}h${width}"/><polyline points="${points.join(" ")}"/></svg>`;
+}
+
+function minutesText(minutes) {
+  if (!Number.isFinite(minutes)) return "—";
+  const whole = Math.max(0, Math.round(minutes));
+  if (whole < 60) return `${whole}m`;
+  return `${Math.floor(whole / 60)}h ${whole % 60}m`;
+}
+
+function uptimeText(seconds) {
+  const whole = Math.max(0, Math.round(seconds || 0));
+  const days = Math.floor(whole / 86400);
+  const hours = Math.floor((whole % 86400) / 3600);
+  return `${days ? `${days}d ` : ""}${hours}h`;
+}
+
+function renderStatsPage() {
+  grid.innerHTML = `
+    <section class="stats-board">
+      <header class="stats-head">
+        <div><p class="eyebrow">live laptop</p><h2>Health</h2></div>
+        <span class="stats-live"><i></i>refreshes every 2 seconds</span>
+      </header>
+      <div class="stat-grid">
+        <article class="stat-card" style="--stat-color:#6cb6ff">
+          <span class="stat-kicker">CPU</span>
+          <div class="stat-big"><span data-stat="cpu-temp">—</span><small>°C</small></div>
+          <div class="stat-detail">load <strong data-stat="cpu-load">—</strong>%</div>
+          <div class="spark" data-spark="cpuLoad"></div>
+        </article>
+        <article class="stat-card" style="--stat-color:#ffb454">
+          <span class="stat-kicker">GPU</span>
+          <div class="stat-big"><span data-stat="gpu-temp">—</span><small>°C</small></div>
+          <div class="stat-detail" data-stat="gpu-note">sensor</div>
+          <div class="spark" data-spark="gpuTemp"></div>
+        </article>
+        <article class="stat-card" style="--stat-color:#3ddc97">
+          <span class="stat-kicker">Memory</span>
+          <div class="stat-big"><span data-stat="ram-used">—</span><small>GB</small></div>
+          <div class="stat-detail">of <strong data-stat="ram-total">—</strong> GB · <strong data-stat="ram-percent">—</strong>%</div>
+          <div class="spark" data-spark="ramPercent"></div>
+        </article>
+        <article class="stat-card" style="--stat-color:#a684ff">
+          <span class="stat-kicker">Battery</span>
+          <div class="stat-big"><span data-stat="battery-percent">—</span><small>%</small></div>
+          <div class="stat-detail" data-stat="battery-time">—</div>
+          <div class="spark" data-spark="batteryPercent"></div>
+        </article>
+      </div>
+      <footer class="stats-foot"><span>uptime <strong data-stat="uptime">—</strong></span><span>local sensors · live</span></footer>
+    </section>`;
+}
+
+function paintStats(data) {
+  if (!data?.ok || !data.stats) return;
+  const stats = data.stats;
+  const set = (name, value) => {
+    const node = grid.querySelector(`[data-stat="${name}"]`);
+    if (node) node.textContent = value;
+  };
+  set("cpu-temp", stats.cpuTemp == null ? "—" : Math.round(stats.cpuTemp));
+  set("cpu-load", stats.cpuLoad ?? 0);
+  set("gpu-temp", stats.gpuTemp == null ? "—" : Math.round(stats.gpuTemp));
+  const gpuNote = grid.querySelector('[data-stat="gpu-note"]');
+  if (gpuNote) {
+    gpuNote.textContent = stats.gpuTemp == null
+      ? stats.gpuOff
+        ? "GPU is off"
+        : "no GPU sensor"
+      : stats.gpuTempSource === "acer"
+        ? "Acer sensor"
+        : stats.gpuTempSource === "nvidia"
+          ? "NVIDIA driver"
+          : stats.gpuTempSource === "hwmon"
+            ? "driver sensor"
+            : "thermal sensor";
+  }
+  set("ram-used", stats.ramUsedGb ?? 0);
+  set("ram-total", stats.ramTotalGb ?? 0);
+  set("ram-percent", stats.ramPercent ?? 0);
+  set("battery-percent", stats.battery?.percent == null ? "—" : stats.battery.percent);
+  const batteryTime = grid.querySelector('[data-stat="battery-time"]');
+  if (batteryTime) {
+    batteryTime.textContent = stats.battery?.charging ? "charging" : stats.battery?.minutes != null ? `${minutesText(stats.battery.minutes)} left` : "time unavailable";
+  }
+  set("uptime", uptimeText(stats.uptimeSec));
+  const history = Array.isArray(data.history) ? data.history : [];
+  const spark = (name, key, ceiling) => {
+    const box = grid.querySelector(`[data-spark="${name}"]`);
+    if (box) box.innerHTML = sparkline(history.map((sample) => sample[key]).filter((value) => Number.isFinite(value)), ceiling);
+  };
+  spark("cpuLoad", "cpuLoad", 100);
+  spark("gpuTemp", "gpuTemp", 100);
+  spark("ramPercent", "ramPercent", 100);
+  spark("batteryPercent", "batteryPercent", 100);
+}
+
+async function refreshStats() {
+  if (S.deck?.pages[S.page]?.kind !== "stats") return;
+  try {
+    const response = await fetch("/api/stats", { cache: "no-store" });
+    if (!response.ok) return;
+    paintStats(await response.json());
+  } catch {
+    /* the next tick retries */
+  }
+}
+
+function startStats() {
+  clearInterval(S.statsTimer);
+  void refreshStats();
+  S.statsTimer = setInterval(() => void refreshStats(), 2000);
+}
+
+function stopStats() {
+  clearInterval(S.statsTimer);
+  S.statsTimer = 0;
 }
 
 function tileValue(tile, status) {
@@ -312,7 +500,8 @@ function tileValue(tile, status) {
     case "media":
       if (tile.arg !== "play_pause") return "";
       if (!status.media) return "";
-      return status.media.playing ? truncate(status.media.title || "playing", 22) : "paused";
+      if (!status.media.playing) return "paused";
+      return truncate(status.media.artist ? `${status.media.artist} · ${status.media.title}` : status.media.title || "playing", 24);
     case "wifi":
       if (!status.wifi) return "";
       return status.wifi.enabled ? truncate(status.wifi.ssid || "on", 16) : "off";
@@ -320,6 +509,13 @@ function tileValue(tile, status) {
       return status.toggles ? (status.toggles[tile.arg] ? "on" : "off") : "";
     case "bluetooth":
       return status.bluetooth ? (status.bluetooth.enabled ? "on" : "off") : "";
+    case "keyboard":
+      if (!status.keyboard) return "";
+      return status.keyboard.on ? `${status.keyboard.brightness}%` : "off";
+    case "performance":
+      return status.performance?.label || "n/a";
+    case "fader":
+      return "touch";
     case "app":
     case "url":
     case "command":
@@ -342,6 +538,12 @@ function tileIcon(tile, status) {
   if (tile.action === "wifi") {
     return status.wifi?.enabled === false ? "wifi-off" : "wifi";
   }
+  if (tile.action === "toggle" && tile.arg === "dark_mode") {
+    return status.toggles?.dark_mode ? "moon" : "sun";
+  }
+  if (tile.action === "performance") return "gauge";
+  if (tile.action === "fader") return "sliders";
+  if (tile.action === "lock") return "unlock";
   return tile.icon || "";
 }
 
@@ -349,6 +551,7 @@ function tileIsOn(tile, status) {
   if (tile.action === "toggle") return Boolean(status.toggles?.[tile.arg]);
   if (tile.action === "wifi") return Boolean(status.wifi?.enabled) && Boolean(status.wifi?.ssid);
   if (tile.action === "bluetooth") return Boolean(status.bluetooth?.enabled);
+  if (tile.action === "keyboard") return Boolean(status.keyboard?.on);
   if (tile.action === "media" && tile.arg === "play_pause") return Boolean(status.media?.playing);
   // Only the mute key lights up while muted; the volume keys still work.
   if (tile.action === "volume" && status.volume?.muted) return tile.arg === "mute" || tile.arg === "toggle";
@@ -403,12 +606,332 @@ function renderMeters() {
     chips.push(meter("wifi", status.wifi.enabled ? "wifi" : "wifi-off", status.wifi.enabled ? truncate(status.wifi.ssid || "Wi-Fi", 18) : "Wi-Fi off"));
   }
   if (status.media) {
-    chips.push(meter("media", status.media.playing ? "play" : "pause", truncate(status.media.title || status.media.player, 26)));
+    const track = status.media.artist ? `${status.media.artist} · ${status.media.title}` : status.media.title || status.media.player;
+    chips.push(meter("media", status.media.playing ? "play" : "pause", truncate(track, 30)));
   }
   meters.replaceChildren(S.clockEl, ...chips);
 }
 
+/* -- touch faders ------------------------------------------------------- */
+
+function openFaders() {
+  const status = S.status || {};
+  faderVolume.value = String(status.volume?.percent ?? 50);
+  faderBrightness.value = String(status.brightness?.percent ?? 50);
+  faderVolumeValue.textContent = `${faderVolume.value}%`;
+  faderBrightnessValue.textContent = `${faderBrightness.value}%`;
+  fader.hidden = false;
+  touch();
+}
+
+function closeFaders() {
+  fader.hidden = true;
+}
+
+async function setFader(kind, percent) {
+  try {
+    const response = await fetch("/api/set", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind, percent: Number(percent) }),
+    });
+    const data = await response.json().catch(() => ({ ok: false, message: `HTTP ${response.status}` }));
+    if (data.status) {
+      S.status = data.status;
+      renderMeters();
+      renderTileValues();
+    }
+    toast(data.message || (data.ok ? "Set" : "Could not set that"), !data.ok);
+  } catch {
+    toast("The laptop did not answer", true);
+  }
+}
+
+function cleanPlayerName(name) {
+  return String(name || "").replace(/\.instance\d+$/i, "").trim();
+}
+
+const SERVICE_PREFIX = /^(Prime Video|Netflix|YouTube(?: Music)?|Disney\+|Apple TV\+?|JioCinema|Hotstar|Hulu|Max):\s*/i;
+
+function mediaService(title) {
+  return String(title || "").match(SERVICE_PREFIX)?.[1] ?? "";
+}
+
+function cleanMediaTitle(title) {
+  const raw = String(title || "").trim();
+  return raw.replace(SERVICE_PREFIX, "").trim() || raw;
+}
+
+function mediaSubtitle(media, rawTitle) {
+  const artist = String(media.artist || "").trim();
+  if (artist) return artist;
+  const album = String(media.album || "").trim();
+  if (album) return album;
+  const service = mediaService(rawTitle);
+  if (service) return service;
+  if (/^(Brave|Chrome|Chromium|Firefox)$/i.test(cleanPlayerName(media.player))) return "";
+  return cleanPlayerName(media.player || "");
+}
+
+function clearArtTimers() {
+  for (const timer of S.artTimers) clearTimeout(timer);
+  S.artTimers = [];
+}
+
+function artSource(trackKey, stamp = 0) {
+  return `/api/art?v=${encodeURIComponent(trackKey)}${stamp ? `&r=${encodeURIComponent(String(stamp))}` : ""}`;
+}
+
+function loadArt(trackKey, stamp = 0) {
+  S.artFailed = "";
+  const src = artSource(trackKey, stamp);
+  dimArt.src = src;
+  dimWash.src = src;
+  dimArt.hidden = false;
+  dimArtFallback.hidden = true;
+  dimWash.hidden = false;
+}
+
+/** Chromium writes a cover after it changes the track; check again for it. */
+function scheduleArtRefresh(key) {
+  clearArtTimers();
+  for (const delay of [2200, 6000]) {
+    const timer = setTimeout(() => {
+      if (S.artKey !== key) return;
+      const media = S.status?.media;
+      if (!media?.artUrl) return;
+      loadArt(S.artTrackKey, Date.now());
+    }, delay);
+    S.artTimers.push(timer);
+  }
+}
+
+function browserIconOnly(media) {
+  if (!media || String(media.artist || "").trim()) return false;
+  if (!/^(Brave|Chrome|Chromium|Firefox)$/i.test(cleanPlayerName(media.player))) return false;
+  return dimArt.naturalWidth > 0 && dimArt.naturalWidth === dimArt.naturalHeight;
+}
+
+function renderDimMedia() {
+  const media = S.status?.media;
+  const rawTitle = String(media?.title || "").trim();
+  const title = cleanMediaTitle(rawTitle);
+  // A closed tab can leave empty MPRIS metadata behind. Show the clock alone
+  // instead of a card that says "Unknown track".
+  dimMedia.hidden = !title;
+  dim.classList.toggle("has-media", Boolean(title));
+  if (!media || !title) {
+    clearArtTimers();
+    dimArt.removeAttribute("src");
+    dimWash.removeAttribute("src");
+    dimWash.hidden = true;
+    S.artKey = "";
+    S.artTrackKey = "";
+    return;
+  }
+  dimTitle.textContent = title;
+  const service = mediaService(rawTitle);
+  const subtitle = mediaSubtitle(media, rawTitle);
+  dimArtist.textContent = subtitle;
+  dimArtist.hidden = !subtitle;
+  dimArtFallback.textContent = service ? "▶" : "♪";
+  dimMedia.dataset.playing = String(Boolean(media.playing));
+  dimMediaState.textContent = media.playing ? "now playing" : "paused";
+
+  const trackKey = media.trackId || `${title}|${media.artist || ""}`;
+  // Every track asks the server for art. A streaming title always uses a
+  // poster key, so a browser icon in MPRIS cannot hide the show poster. Other
+  // tracks keep the art URL in the key so a late cover change reloads it.
+  const artKey = service
+    ? `show|${trackKey}`
+    : media.artUrl
+      ? `${media.artUrl}|${trackKey}`
+      : `server|${trackKey}`;
+  if (artKey !== S.artKey) {
+    S.artKey = artKey;
+    S.artTrackKey = trackKey;
+    S.artAttempts = 0;
+    S.artFailed = "";
+    if (artKey) {
+      loadArt(trackKey);
+      // A poster does not need the late-cover refresh; only MPRIS art does.
+      if (!service) scheduleArtRefresh(artKey);
+    } else {
+      clearArtTimers();
+      dimArt.removeAttribute("src");
+      dimWash.removeAttribute("src");
+    }
+  }
+  const browserIcon = browserIconOnly(media);
+  const showArt = artKey !== "" && S.artFailed !== artKey && !browserIcon;
+  dimArt.hidden = !showArt;
+  dimArtFallback.hidden = showArt;
+  dimWash.hidden = !showArt;
+}
+
 /* -- pressing ----------------------------------------------------------- */
+
+const ANIM_MS = 1100;
+const STORY_TIMEOUT = 1500;
+
+function reducedMotion() {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+}
+
+/** Resolve when every part of the tile's drawing is finished, pseudo-elements included. */
+function storyFinished(button) {
+  if (reducedMotion()) return Promise.resolve();
+  const shape = button.querySelector(".anim-shape");
+  if (!shape || !button.classList.contains("animating")) return Promise.resolve();
+  return new Promise((resolve) => {
+    let finished = false;
+    let timer = 0;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      shape.removeEventListener("animationend", done);
+      resolve();
+    };
+    const readAnimations = () => {
+      // Let the class change create the animations, then read their real end
+      // times. Sleep's delayed pseudo-elements end at 1050 ms, not 900.
+      const animations = shape.getAnimations?.({ subtree: true }) ?? [];
+      let end = 0;
+      for (const animation of animations) {
+        const timing = animation.effect?.getComputedTiming();
+        if (typeof timing?.endTime === "number" && Number.isFinite(timing.endTime)) {
+          end = Math.max(end, timing.endTime);
+        }
+      }
+      if (end > 0) {
+        timer = setTimeout(done, Math.min(end + 50, STORY_TIMEOUT));
+        return;
+      }
+      // No readable CSS animation: use the last end event, then a short quiet
+      // gap so a delayed pseudo-element can still finish first.
+      shape.addEventListener("animationend", () => setTimeout(done, 120), { once: true });
+      timer = setTimeout(done, STORY_TIMEOUT);
+    };
+    // One frame is enough for the style change to become a running animation;
+    // the timeout keeps a hidden tab from trapping the action.
+    Promise.race([
+      new Promise((next) => requestAnimationFrame(() => next(null))),
+      new Promise((next) => setTimeout(next, 80)),
+    ]).then(readAnimations);
+  });
+}
+
+/** The story that matches the state the press actually produced. */
+function storyForState(tile, status) {
+  const on = (value) => value === true;
+  switch (tile.action) {
+    case "toggle":
+      if (tile.arg === "dark_mode") return on(status.toggles?.dark_mode) ? "moon-rise" : "sun-rise";
+      if (tile.arg === "night_light") return on(status.toggles?.night_light) ? "night-on" : "night-off";
+      return on(status.toggles?.dnd) ? "focus-on" : "focus-off";
+    case "keyboard":
+      return on(status.keyboard?.on) ? "keys-on" : "keys-off";
+    case "volume":
+      if (tile.arg === "mute" || tile.arg === "toggle" || tile.arg === "unmute") {
+        return on(status.volume?.muted) ? "sound-off" : "sound-on";
+      }
+      return null;
+    case "media":
+      if (tile.arg === "play_pause" || tile.arg === "stop") {
+        return on(status.media?.playing) ? "play-swap" : "pause-swap";
+      }
+      return null;
+    default:
+      return null;
+  }
+}
+
+const APP_STORIES = {
+  chrome: "app-chrome",
+  brave: "app-brave",
+  firefox: "app-firefox",
+  code: "app-code",
+  editor: "app-editor",
+  terminal: "app-terminal",
+  settings: "app-settings",
+  calculator: "app-calculator",
+  vlc: "app-vlc",
+  claude: "app-claude",
+  freebuff: "app-freebuff",
+};
+
+const WEB_STORIES = {
+  youtube: "web-youtube",
+  prime: "web-prime",
+  spotify: "web-spotify",
+  whatsapp: "web-whatsapp",
+  github: "web-github",
+  chatgpt: "web-chatgpt",
+  "claude-web": "web-claude",
+  gemini: "web-gemini",
+  gmail: "web-gmail",
+  drive: "web-drive",
+  moodle: "web-moodle",
+};
+
+/** Pick the little story the key tells before the laptop does the work. */
+function animationFor(tile) {
+  const status = S.status || {};
+  switch (tile.action) {
+    case "volume": {
+      if (tile.arg === "unmute") return "sound-on";
+      if (tile.arg === "mute" || tile.arg === "toggle") return status.volume?.muted ? "sound-on" : "sound-off";
+      return tile.arg === "down" ? "level-down" : "level-up";
+    }
+    case "brightness":
+      return tile.arg === "down" ? "dim" : "bright";
+    case "media":
+      if (tile.arg === "previous") return "track-prev";
+      if (tile.arg === "next") return "track-next";
+      if (tile.arg === "stop") return "pause-swap";
+      return status.media?.playing ? "pause-swap" : "play-swap";
+    case "toggle":
+      if (tile.arg === "dark_mode") return status.toggles?.dark_mode ? "sun-rise" : "moon-rise";
+      if (tile.arg === "night_light") return status.toggles?.night_light ? "night-off" : "night-on";
+      return status.toggles?.dnd ? "focus-off" : "focus-on";
+    case "keyboard":
+      return status.keyboard?.on ? "keys-off" : "keys-on";
+    case "lock":
+      return "lock-close";
+    case "sleep":
+      return "sleep";
+    case "app":
+      if (/nautilus|files/i.test(tile.app || "")) return "folder-open";
+      return APP_STORIES[tile.id] || "app-launch";
+    case "url":
+      return WEB_STORIES[tile.id] || "link-launch";
+    case "page":
+      return "page-slide";
+    case "bluetooth":
+      return "app-launch";
+    case "wifi":
+      return "signal";
+    default:
+      return "tap-ring";
+  }
+}
+
+function playTileAnimation(button, name) {
+  if (!name || !button) return;
+  const layer = button.querySelector(".tile-anim");
+  if (!layer) return;
+  button.dataset.anim = name;
+  button.classList.remove("animating");
+  // Restart the story even when the same key is tapped twice.
+  void layer.offsetWidth;
+  button.classList.add("animating");
+  clearTimeout(button._animTimer);
+  button._animTimer = setTimeout(() => {
+    button.classList.remove("animating");
+    delete button.dataset.anim;
+  }, ANIM_MS);
+}
 
 function pulse(button, kind) {
   button.classList.remove("ok", "fail");
@@ -417,10 +940,30 @@ function pulse(button, kind) {
 }
 
 async function fire(tile, button) {
+  if (tile.action === "fader") {
+    openFaders();
+    return;
+  }
   if (S.inflight.has(tile.id)) return;
   S.inflight.add(tile.id);
   button.classList.add("pressed");
   vibrate(8);
+  const waitsForStory = tile.action === "lock" || tile.action === "sleep";
+  // Stateful keys draw after the result, so a stale two-second status cannot
+  // show the moon while the laptop is actually switching to light mode.
+  const stateful = tile.action === "toggle" || tile.action === "keyboard" ||
+    (tile.action === "volume" && ["mute", "toggle", "unmute"].includes(tile.arg ?? "")) ||
+    (tile.action === "media" && ["play_pause", "stop"].includes(tile.arg ?? ""));
+  if (waitsForStory || !stateful) playTileAnimation(button, animationFor(tile));
+  // The lock and sleep stories run to their last frame before the screen goes away.
+  if (waitsForStory) {
+    button.classList.remove("pressed");
+    try {
+      await storyFinished(button);
+    } catch {
+      // An animation problem must not stop the lock or sleep.
+    }
+  }
   try {
     const response = await fetch("/api/press", {
       method: "POST",
@@ -444,6 +987,13 @@ async function fire(tile, button) {
       S.status = data.status;
       renderMeters();
       renderTileValues();
+      renderDimMedia();
+      if (data.ok && stateful) {
+        playTileAnimation(button, storyForState(tile, data.status) || animationFor(tile));
+      }
+    } else if (data.ok && stateful) {
+      // No status to read: show only a neutral ring, never the wrong direction.
+      playTileAnimation(button, "tap-ring");
     }
   } catch {
     pulse(button, "fail");
@@ -498,11 +1048,51 @@ function startHold(tile, button, origin) {
   vibrate(4);
 }
 
+function startRepeat(tile, button, origin) {
+  const startX = origin?.clientX ?? 0;
+  const startY = origin?.clientY ?? 0;
+  let timer = 0;
+  let interval = 0;
+  let fired = false;
+  let finished = false;
+  const stop = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    clearInterval(interval);
+    button.classList.remove("pressed", "holding");
+    button.removeEventListener("pointerup", stop);
+    button.removeEventListener("pointercancel", stop);
+    button.removeEventListener("pointerleave", stop);
+    button.removeEventListener("pointermove", moved);
+    if (fired) S.suppressClickUntil = Date.now() + 450;
+  };
+  const moved = (event) => {
+    if (Math.hypot(event.clientX - startX, event.clientY - startY) > 14) stop();
+  };
+  const begin = () => {
+    fired = true;
+    button.classList.add("pressed", "holding");
+    void fire(tile, button);
+    interval = setInterval(() => void fire(tile, button), 160);
+  };
+  button.addEventListener("pointerup", stop);
+  button.addEventListener("pointercancel", stop);
+  button.addEventListener("pointerleave", stop);
+  button.addEventListener("pointermove", moved);
+  timer = setTimeout(begin, 360);
+}
+
 grid.addEventListener("pointerdown", (event) => {
   const button = event.target.closest(".tile");
   if (!button) return;
   const tile = S.tiles.get(button.dataset.id);
-  if (!tile?.confirm) return;
+  if (!tile) return;
+  if ((tile.action === "volume" || tile.action === "brightness") && (tile.arg === "up" || tile.arg === "down")) {
+    startRepeat(tile, button, event);
+    return;
+  }
+  if (!tile.confirm) return;
   event.preventDefault();
   startHold(tile, button, event);
 });
@@ -597,6 +1187,7 @@ function connect() {
     S.presence = message.presence || null;
     renderMeters();
     renderTileValues();
+    renderDimMedia();
   });
 
   socket.addEventListener("close", () => {
@@ -646,11 +1237,27 @@ function startClock() {
   const tick = () => {
     const now = new Date();
     const clock = timeText(now);
+    const parts = clockParts(now);
     if (S.clockEl) S.clockEl.textContent = clock;
-    dimClock.textContent = clock;
+    dimClockTime.textContent = parts.time;
+    dimClockPeriod.textContent = parts.period;
+    dimClockPeriod.hidden = !parts.period;
+    dimClock.setAttribute("aria-label", clock);
     dimDate.textContent = dateText(now);
+    renderDimMedia();
+    if (app.dataset.idle === "dim" && document.visibilityState === "visible" && Date.now() - S.lastPoll > 2000) {
+      S.lastPoll = Date.now();
+      void refreshState();
+    }
 
     if (app.dataset.view !== "deck" || !S.idleRules) return;
+    if (S.saver) {
+      if (app.dataset.idle !== "dim") {
+        app.dataset.idle = "dim";
+        sendPresence("idle");
+      }
+      return;
+    }
     const idle = Date.now() - S.lastTouch;
     let next = "awake";
     if (idle > S.idleRules.sleepAfter * 1000) next = "sleep";
@@ -664,7 +1271,43 @@ function startClock() {
   clockTimer = setInterval(tick, 1000);
 }
 
-function touch() {
+async function refreshState() {
+  if (S.statePolling) return;
+  S.statePolling = true;
+  try {
+    const response = await fetch("/api/state", {
+      cache: "no-store",
+      signal: typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(4000) : undefined,
+    });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (!data.ok || !data.status) return;
+    S.status = data.status;
+    S.presence = data.presence || S.presence;
+    renderMeters();
+    renderTileValues();
+    renderDimMedia();
+  } catch {
+    /* the next tick retries */
+  } finally {
+    S.statePolling = false;
+  }
+}
+
+function showScreensaver() {
+  closeFaders();
+  S.saver = true;
+  S.lastTouch = 0;
+  app.dataset.idle = "dim";
+  renderDimMedia();
+  sendPresence("idle");
+  keepAwake();
+  vibrate(5);
+}
+
+function touch(event) {
+  if (event?.target?.closest?.("[data-no-wake]")) return;
+  S.saver = false;
   S.lastTouch = Date.now();
   if (app.dataset.idle !== "awake") app.dataset.idle = "awake";
   sendPresence("active");
@@ -713,6 +1356,63 @@ document.addEventListener("keydown", (event) => {
 });
 
 /* -- boot --------------------------------------------------------------- */
+
+saverButton.addEventListener("click", showScreensaver);
+
+faderClose.addEventListener("click", closeFaders);
+fader.addEventListener("click", (event) => {
+  if (event.target === fader) closeFaders();
+});
+for (const [input, output] of [[faderVolume, faderVolumeValue], [faderBrightness, faderBrightnessValue]]) {
+  input.addEventListener("input", () => {
+    output.textContent = `${input.value}%`;
+  });
+  input.addEventListener("change", () => {
+    const kind = input === faderVolume ? "volume" : "brightness";
+    void setFader(kind, input.value);
+  });
+}
+
+function artFailed() {
+  if (!S.artKey) {
+    dimArt.hidden = true;
+    dimArtFallback.hidden = false;
+    dimWash.hidden = true;
+    return;
+  }
+  S.artFailed = S.artKey;
+  dimArt.hidden = true;
+  dimArtFallback.hidden = false;
+  dimWash.hidden = true;
+  if (S.artAttempts >= 2) return;
+  S.artAttempts += 1;
+  const key = S.artKey;
+  const attempt = S.artAttempts;
+  setTimeout(() => {
+    if (S.artKey !== key) return;
+    if (!S.status?.media?.artUrl && !mediaService(S.status?.media?.title || "")) return;
+    loadArt(S.artTrackKey, `retry-${attempt}`);
+  }, 1200 * attempt);
+}
+dimArt.addEventListener("error", artFailed);
+dimArt.addEventListener("load", () => {
+  if (!S.artKey) return;
+  if (browserIconOnly(S.status?.media)) {
+    dimArt.hidden = true;
+    dimArtFallback.hidden = false;
+    dimWash.hidden = true;
+    return;
+  }
+  dimArt.hidden = false;
+  dimArtFallback.hidden = true;
+  if (!S.artFailed) dimWash.hidden = false;
+});
+dimWash.addEventListener("error", () => {
+  dimWash.hidden = true;
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !fader.hidden) closeFaders();
+});
 
 pairForm.addEventListener("submit", (event) => {
   event.preventDefault();

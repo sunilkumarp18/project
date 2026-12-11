@@ -1,4 +1,5 @@
 import { Applications } from "./apps.ts";
+import { browserLabel, resolveBrowser } from "./browsers.ts";
 import { exec, firstLine } from "./exec.ts";
 import * as mpris from "./mpris.ts";
 import { System } from "./system.ts";
@@ -65,6 +66,20 @@ export class ActionRunner {
         return this.system.toggleBluetooth();
       }
 
+      case "keyboard": {
+        if (arg === "on" || arg === "off") return this.system.setKeyboardLight(arg);
+        return this.system.setKeyboardLight("toggle");
+      }
+
+      case "fader":
+        // The iPad opens the touch fader locally; this keeps a direct API
+        // press harmless and gives it a useful answer.
+        return { ok: true, message: "Faders" };
+
+      case "performance":
+        if (arg === "quiet" || arg === "balanced" || arg === "turbo") return this.system.setPerformance(arg);
+        return this.system.cyclePerformance();
+
       case "lock":
         return this.system.lock();
 
@@ -86,10 +101,24 @@ export class ActionRunner {
         if (url.protocol !== "http:" && url.protocol !== "https:") {
           return { ok: false, message: "Only http and https links can be opened" };
         }
-        if (!Bun.which("xdg-open")) return { ok: false, message: "xdg-open is not installed" };
+        const host = url.hostname.replace(/^www\./, "");
+        const name = tile.browser ?? "default";
+        let command: string[];
+        let where = "";
+
+        if (name === "default") {
+          if (!Bun.which("xdg-open")) return { ok: false, message: "xdg-open is not installed" };
+          command = ["xdg-open", url.toString()];
+        } else {
+          const launch = resolveBrowser(name, url.toString());
+          if (!launch) return { ok: false, message: `${browserLabel(name)} is not installed` };
+          command = launch.args;
+          where = ` in ${launch.label}`;
+        }
+
         try {
           const proc = Bun.spawn({
-            cmd: ["xdg-open", url.toString()],
+            cmd: command,
             stdin: "ignore",
             stdout: "ignore",
             stderr: "ignore",
@@ -103,7 +132,7 @@ export class ActionRunner {
         } catch (error) {
           return { ok: false, message: `Could not open the browser: ${String(error)}` };
         }
-        return { ok: true, message: `Opening ${url.hostname.replace(/^www\./, "")}` };
+        return { ok: true, message: `Opening ${host}${where}` };
       }
 
       case "command":
