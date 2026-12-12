@@ -2,11 +2,11 @@ import { chatOnce, resolveBackend, type Backend, type Msg } from "./llm.ts";
 import { parseCommand, summarize, noteFile, noteDir, forgetPaths } from "./rules.ts";
 import { forgetLastMemory, forgetSkill, learnFromTurn, learnIfDue, matchLearnedSkill, memoryPrompt, newestMemoryAt, rememberSkill } from "../memory.ts";
 import {
-    clearPending, correctionBrowser, curiosityQuestion, detectCorrection, fewShotPrompt, finishUnresolved, forgetRoutine,
+    clearPending, correctionBrowser, curiosityQuestion, detectCorrection, fewShotPrompt, forgetRoutine,
     consolidateInBackground, correctionsPrompt, describeSteps, forgetLastLearning, forgetLearning, habitSuggestion, lastTurn, loadLearning, matchRoutine, noteLastTurn,
-    noteRoutineUse, openUnresolved, recordCorrection, recordExample, recordUnresolved, routinesPrompt,
-    isHighRiskTool, newestLearningAt, saveRoutine, setPendingApproval, setPendingRoutine, takeHabitReply, takePendingApproval, takePendingRoutine, takeUnresolvedAnswer, unresolvedQuestion,
-    answerCuriosity, askUnresolvedLater, unresolvedSaved, newestCuriosityAt, forgetLastCuriosity, type Routine, type RoutineStep,
+    noteRoutineUse, recordCorrection, recordExample, routinesPrompt,
+    isHighRiskTool, newestLearningAt, saveRoutine, setPendingApproval, setPendingRoutine, takeHabitReply, takePendingApproval, takePendingRoutine,
+    answerCuriosity, newestCuriosityAt, forgetLastCuriosity, type Routine, type RoutineStep,
 } from "../learning.ts";
 import { TOOL_SPEC, runTool } from "../tools.ts";
 import { HOME, collapseHome } from "../paths.ts";
@@ -320,6 +320,9 @@ export async function runTurn(
     const pendingAtStart = takePendingRoutine();
     const pendingApprovalAtStart = takePendingApproval();
     if ((pendingAtStart || pendingApprovalAtStart) && !isConfirmation(userText)) clearPending();
+    // The deferred "what should I do when you say X?" prompt was removed. Drop a
+    // pending unresolved slot that an older version left behind, so it never fires.
+    if (loadLearning().pending?.kind === "unresolved") clearPending();
     // Daily maintenance runs before every branch, so routine-only, correction-only
     // and habit-only days still get their once-a-day consolidation. Consolidation
     // is deliberately off the response path: it can wait on the local model.
@@ -327,11 +330,6 @@ export async function runTurn(
     consolidateInBackground(cfg);
     const reply = (answer: string, backend = "rules", unresolved?: string, followUp = true): Turn => {
         const withHabit = !followUp || /[?]$/.test(answer.trim()) ? answer : (() => {
-            // A deferred "what should I do when you say X?" must come before the
-            // optional habit/curiosity questions, or those would consume the turn
-            // in which it was meant to be asked.
-            const unresolved = askUnresolvedLater();
-            if (unresolved) return `${answer} ${unresolved.question}`;
             const habit = habitSuggestion();
             if (habit) return `${answer} ${habit.question}`;
             // Do not pitch an app after a delete/write: the user is looking at the
@@ -410,21 +408,12 @@ export async function runTurn(
         return reply(result.text, "rules");
     };
 
-    const finishModelAnswer = (answer: string, backend: string): Turn => {
-        if (!calls.length && (teachablePhrase(userText) || /did not catch|didn't understand|did not understand|don't know|couldn't understand|not sure what you mean/i.test(answer))) {
-            const item = recordUnresolved(userText, source);
-            // Ask the deferred question on a later turn, not alongside the save
-            // message; otherwise curiosity can claim the pending slot first.
-            return reply(unresolvedSaved(item), backend, userText, false);
-        }
-        return reply(answer, backend);
-    };
+    const finishModelAnswer = (answer: string, backend: string): Turn => reply(answer, backend);
 
     // 1. A correction is about the action just taken, so it wins over everything else.
     const correction = detectCorrection(userText);
     const previous = lastTurn();
-    const unresolvedPending = loadLearning().pending?.kind === "unresolved";
-    if (correction && previous && recentLastTurn(previous) && !unresolvedPending) {
+    if (correction && previous && recentLastTurn(previous)) {
         let correctedTool: string | undefined;
         let correctedArgs: Record<string, unknown> | undefined;
         const browser = correctionBrowser(userText);
@@ -523,39 +512,6 @@ export async function runTurn(
     const routine = matchRoutine(userText);
     if (routine) return runMatchedRoutine(routine);
 
-    // 4. The answer to "what should I do when you say X?" becomes a macro.
-    // The assistant just asked what the phrase should mean, so the next turn is
-    // the answer; if it is not a usable definition, the question is simply repeated.
-    const pendingAnswer = takeUnresolvedAnswer(userText);
-    if (pendingAnswer) {
-        if (pendingAnswer.kind === "dismissed") return reply("Okay. I'll forget it.", "rules", undefined, false);
-        if (pendingAnswer.kind === "repeat") return reply(unresolvedQuestion(pendingAnswer.item), "rules");
-        const steps = await planRoutineSteps(cfg, userText);
-        if (!steps.length) {
-            // If the user simply asked something else after the question, answer that
-            // normally instead of trapping them in the unresolved loop. The open
-            // phrase stays in the notebook for a later, explicit definition.
-            const ordinary = parseCommand(userText);
-            if (ordinary && ordinary.kind !== "tool") {
-                clearPending();
-                if (ordinary.kind === "exit") return { answer: "Goodbye.", backend: "rules", calls };
-                return reply(ordinary.answer, "rules");
-            }
-            if (ordinary?.kind === "tool") {
-                clearPending();
-                const ask = askHighRisk(ordinary.tool, ordinary.args, pendingAnswer.item.utterance);
-                if (ask) return ask;
-                const result = execute(ordinary.tool, ordinary.args);
-                return reply(summarize(ordinary.tool, result), "rules");
-            }
-            return reply(unresolvedQuestion(pendingAnswer.item), "rules");
-        }
-        const routine = saveRoutine(pendingAnswer.item.utterance, steps, source);
-        finishUnresolved(pendingAnswer.item.id, "taught");
-        if (!routine) return reply("I still couldn't turn that into a repeatable routine. Try naming one or two actions.", "rules");
-        return reply(`Okay. When you say "${routine.phrase}", I'll ${describeSteps(routine.steps)}.${routine.risk === "high" ? " I'll ask before running the risky part." : ""}`, "rules", undefined, false);
-    }
-
     // 6. Inspection and forgetting are first-class, not hidden in a report.
     if (/^forget\s+(?:that|it|the\s+last\s+thing|what\s+you\s+just\s+learned)$/i.test(userText.trim())) {
         clearPending();
@@ -579,11 +535,6 @@ export async function runTurn(
         const removed = forgetLearning(forgetMatch[1]) + forgetSkill(forgetMatch[1]);
         return reply(removed ? `Forgotten ${removed} thing${removed === 1 ? "" : "s"} about "${forgetMatch[1]}".` : `I couldn't find anything matching "${forgetMatch[1]}".`, "rules", undefined, false);
     }
-    if (/^(?:what(?:'s| is)\s+waiting\s+to\s+be\s+learned|what\s+did\s+you\s+not\s+understand|unresolved)$/i.test(userText.trim())) {
-        const waiting = openUnresolved();
-        return reply(waiting.length ? `I'm still waiting to learn: ${waiting.map((u) => `"${u.utterance}"`).join(", ")}.` : "Nothing is waiting to be learned.", "rules");
-    }
-
     // 7. Curiosity is read-only and asks before it assumes anything.
     if (/^(?:what\s+have\s+you\s+noticed|notice\s+anything|be\s+curious|find\s+something\s+interesting|what\s+are\s+you\s+curious\s+about)\b/i.test(userText.trim())) {
         const question = curiosityQuestion(true);
@@ -683,8 +634,7 @@ export async function runTurn(
         const result = execute(parsed.tool, parsed.args);
         return reply(summarize(parsed.tool, result), "rules");
     }
-    const item = recordUnresolved(userText, source);
-    return reply(unresolvedSaved(item), "rules", userText, false);
+    return reply("I didn't catch that. Try saying it another way.", "rules");
 }
 
 

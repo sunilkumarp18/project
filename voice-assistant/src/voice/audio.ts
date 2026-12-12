@@ -28,6 +28,16 @@ export interface SegmentOptions {
     hangoverMs?: number;
     /** Speech frames (20 ms each) required before an utterance counts. */
     minSpeechFrames?: number;
+    /** Fixed threshold in dBFS (used while the assistant itself is speaking). */
+    thresholdDb?: number;
+    /** Give up and return null when this fires. */
+    signal?: AbortSignal;
+    /** Called once, after this many speech frames; used to stop playback. */
+    onSpeech?: () => void;
+    /** Speech frames required before onSpeech fires (default 3 = 60 ms). */
+    announceFrames?: number;
+    /** Frames kept before the start of speech. */
+    prerollFrames?: number;
 }
 
 /** RMS level of one frame in dBFS, with any DC offset removed. */
@@ -138,6 +148,20 @@ export class MicStream {
         }
     }
 
+    /**
+     * Median level over a short window. While an answer plays, this is the echo of
+     * our own voice through the microphone, and sets how loud an interruption must be.
+     */
+    async medianDb(ms = 600): Promise<number> {
+        this.pull();
+        const start = this.dbs.length;
+        await Bun.sleep(ms);
+        this.pull();
+        const sample = this.dbs.slice(start).filter((db) => db > -110).sort((a, b) => a - b);
+        if (!sample.length) return -45;
+        return sample[Math.floor(sample.length / 2)];
+    }
+
     /** Drop everything currently buffered (e.g. after speaking, so we do not hear ourselves). */
     flush(): void {
         this.pcm = Buffer.alloc(0);
@@ -168,12 +192,14 @@ export class MicStream {
 
         // Collect some room tone so the threshold means something right after a flush.
         const calibDeadline = Date.now() + 1200;
-        while (this.cfg.voice.silenceDb == null && this.dbs.length < 25 && Date.now() < calibDeadline) {
+        while (opts.thresholdDb === undefined && this.cfg.voice.silenceDb == null && this.dbs.length < 25 && Date.now() < calibDeadline) {
             await Bun.sleep(30);
             this.pull();
         }
 
-        const threshold = this.cfg.voice.silenceDb ?? this.calibrate();
+        const threshold = opts.thresholdDb ?? this.cfg.voice.silenceDb ?? this.calibrate();
+        const preroll = opts.prerollFrames ?? PREROLL_FRAMES;
+        let announced = false;
         const dbg = process.env.NEC_DEBUG_MIC === "1";
         if (dbg) console.error(`[mic] threshold=${threshold.toFixed(1)} frames=${this.dbs.length} bytes=${this.pcm.length}`);
         let scan = this.dbs.length;
@@ -185,6 +211,7 @@ export class MicStream {
 
         while (this.child) {
             await Bun.sleep(25);
+            if (opts.signal?.aborted) return null;
             this.pull();
             if (this.child.exitCode !== null && this.readOffset === 0 && this.stderr) {
                 throw new Error(`microphone stream stopped: ${this.stderr.split("\n").filter(Boolean).pop()}`);
@@ -211,6 +238,13 @@ export class MicStream {
                 }
             }
 
+            // Stop the assistant's own voice after a short, sustained rise, then keep
+            // reading to the end of the sentence.
+            if (speechStart >= 0 && !announced && speechFrames >= (opts.announceFrames ?? 3)) {
+                announced = true;
+                opts.onSpeech?.();
+            }
+
             const elapsed = Date.now() - started;
             const finished = speechStart >= 0 && silenceRun >= hangover;
             if (dbg && speechStart >= 0 && scan % 25 === 0) {
@@ -222,7 +256,7 @@ export class MicStream {
                 if (dbg) console.error(`[mic] no speech after ${elapsed}ms (frames=${this.dbs.length})`);
                 return null;
             }
-            const startFrame = Math.max(0, speechStart - PREROLL_FRAMES);
+            const startFrame = Math.max(0, speechStart - preroll);
             const endFrame = Math.max(startFrame + 1, scan - Math.round(hangover / 2));
             const from = startFrame * FRAME_BYTES;
             const to = Math.min(this.pcm.length, endFrame * FRAME_BYTES);
@@ -270,8 +304,8 @@ export function detectPlayer(): string {
     return "none";
 }
 
-/** Play a wav file and wait for playback to finish. */
-export async function playWav(path: string, cfg: Config): Promise<void> {
+/** Play a wav file and wait for playback to finish (or for an interruption). */
+export async function playWav(path: string, cfg: Config, signal?: AbortSignal): Promise<void> {
     const chosen = cfg.tts.player && cfg.tts.player !== "auto" ? cfg.tts.player : detectPlayer();
     if (chosen === "none") return;
     let cmd: string[];
@@ -280,8 +314,23 @@ export async function playWav(path: string, cfg: Config): Promise<void> {
     else cmd = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", path];
     await new Promise<void>((resolve) => {
         const child = spawn(cmd[0], cmd.slice(1), { stdio: "ignore" });
-        child.once("exit", () => resolve());
-        child.once("error", () => resolve());
+        const stop = () => {
+            try { child.kill("SIGTERM"); } catch { /* already gone */ }
+        };
+        if (signal?.aborted) {
+            stop();
+            resolve();
+            return;
+        }
+        signal?.addEventListener("abort", stop, { once: true });
+        child.once("exit", () => {
+            signal?.removeEventListener("abort", stop);
+            resolve();
+        });
+        child.once("error", () => {
+            signal?.removeEventListener("abort", stop);
+            resolve();
+        });
     });
 }
 

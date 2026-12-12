@@ -6,7 +6,8 @@ controls the laptop's radios and display settings, sets timers, reports on the h
 and finds, reads and writes the files you authorise.
 
 Speech recognition, speech synthesis and the language model are all local — no audio and no
-file contents leave the computer.
+file contents leave the computer. The one exception is the optional ElevenLabs voice
+(see below), which is off by default and sends only the answer text.
 
 ```
 you  › hey necro, how is my laptop doing
@@ -72,6 +73,14 @@ you  › no
 nec  › Right, I'll be here if you need me.          (back to listening for "necro")
 ```
 
+When Necro is speaking and you start talking, it stops and treats what you said as the
+next request — no wake word. Open laptop speakers are as loud at the microphone as the
+person using them, so Necro measures its own echo first: with speakers it lets the answer
+finish, and with headphones (or an echo-cancelled microphone) the interruption works. If
+the transcript turns out to be its own words, it is ignored. `wake.bargeIn: false` turns
+this off, and `wake.bargeRiseDb` (10 by default) sets how much louder than the echo you
+must be.
+
 Ten seconds of silence (`wake.chainIdleMs`) makes Necro ask whether there is anything
 else, and "no", "that's all" or "nothing else" ends the chain politely without stopping
 the assistant. "it", "there" and "that folder" always mean the folder just made or listed.
@@ -109,7 +118,8 @@ is what makes it behave like Siri — always there, no terminal.
 
 ## Logs
 
-Two size-capped logs, both safe to watch live:
+Two size-capped logs, both safe to watch live (a crash that never reaches the console is in
+`journalctl --user -u nec.service`):
 
 ```bash
 tail -f ~/.local/share/voice-assistant/conversation.log   # what Necro heard and answered
@@ -133,13 +143,14 @@ scratch rather than growing forever. `nec logs` prints the paths and limits.
 
 ## Models and offline behaviour
 
-Necro runs entirely on the laptop; `llm.provider` is `local`, so no cloud API is ever
-contacted, even when an API key exists in the environment. It picks the best model that is
-actually present in `~/.local/share/voice-assistant/models`:
+Necro runs entirely on the laptop by default; `llm.provider` is `local`, so the brain
+never contacts a cloud API, even when an API key exists in the environment. The optional
+ElevenLabs voice (below) is the one exception: it sends the answer text, nothing else. It
+picks the best model that is actually present in `~/.local/share/voice-assistant/models`:
 
 | Job | Preferred | Falls back to |
 | --- | --- | --- |
-| Understanding free-form phrasing | `qwen2.5-3b-instruct-q4_k_m.gguf` (2.0 GB) | `qwen2.5-1.5b-instruct` (1.1 GB) |
+| Understanding phrasing and writing code | `qwen2.5-coder-7b-instruct-q3_k_m.gguf` (3.6 GB) | `qwen2.5-3b-instruct` (2.0 GB), `qwen2.5-1.5b-instruct` (1.1 GB) |
 | Speech to text | `ggml-small.en.bin` (466 MB) | `ggml-base.en.bin` (142 MB) |
 | Speech output | Piper `en_GB-alba-medium` (Scottish female lead, 22 kHz) | `en_GB-jenny_dioco-medium`, `en_GB-cori-high`, `en_US-lessac-high` |
 
@@ -176,6 +187,31 @@ Names are what voices mangle most, so only the spoken copy is rewritten: `nec-ch
 is said as "neck chain test dot markdown", `voice_assistant` as "voice assistant", and
 initialisms like `PDF` are spelled letter by letter. The written answer keeps the exact
 name.
+
+### A cloud voice, if you want one
+
+`nec voice elevenlabs` replaces the local voice with one from ElevenLabs. This is the
+only part of Necro that sends anything off the laptop: the spoken answer text goes to the
+API. No microphone audio, files or directory lists are sent. That text is still an answer,
+so it can contain a Wi-Fi name, an address or a battery reading — and ElevenLabs keeps a
+request history by default (`enable_logging` is true; zero-retention mode is enterprise
+only), so treat this as a cloud service. It is off by default. When a request fails (no
+network, a bad key, a used-up quota) Necro speaks the same line with Piper instead, so
+it never goes silent. Settings are `tts.provider` and `tts.elevenlabs` in `config.json`;
+the key stays in its separate file.
+
+```bash
+printf '%s' "$ELEVENLABS_KEY" | nec voice elevenlabs --key-stdin   # key into ~/.config/voice-assistant/elevenlabs.key, mode 600
+nec voice elevenlabs --list          # the voices on your account, with their ids
+nec voice elevenlabs --voice <id>    # choose one; it speaks a sample straight away
+nec voice elevenlabs --model eleven_v4   # most expressive (default: eleven_flash_v2_5)
+nec voice piper                      # back to the local voice
+```
+
+The key never goes into `config.json` and is never printed. The background service reads
+the key file, because systemd does not pass your shell's environment to it. `nec doctor`
+checks the key and the chosen voice with a free metadata read, not a paid sample. The MP3
+that comes back is played with ffplay, mpv, or PipeWire's pw-play, whichever is installed.
 
 The voice is steadier by default now: `tts.lengthScale` 1.05, `tts.sentenceSilence` 0.4,
 `tts.noiseScale` 0.35 and `tts.noiseW` 0.8. Lower noise is less expressive but easier to
@@ -233,12 +269,6 @@ Necro "what have you learned?" or run `nec memory` to see its notebook.
 The second notebook, `~/.local/share/voice-assistant/learning.json`, holds the parts that
 change behaviour without changing permissions:
 
-* **Unresolved phrases.** When a request is not understood, Necro saves the phrase and
-  says it did not catch it. On a later turn it asks: “Earlier you said ‘work mode’ and I
-  didn’t know what it meant. What should I do when you say that?” The answer is saved as
-  a routine — one phrase that runs several tools in order. Asking later, rather than
-  consuming the next command, is deliberate. “Forget that” removes the newest learned
-  item by creation order.
 * **Corrections.** “No, I meant Brave, not Chrome” is stored as a high-weight correction
   pair, and the earlier action is marked unconfirmed. A correction is already the lesson;
   it is not duplicated as a second example.
@@ -334,7 +364,8 @@ nec policy                                 # show the current rules
 ```jsonc
 {
   "name": "Necro",
-  "wake": { "enabled": true, "words": ["hey necro", "necro", "jarvis"], "conversationMs": 8000, "ack": true },
+  "wake": { "enabled": true, "words": ["hey necro", "necro", "jarvis"], "conversationMs": 8000, "ack": true,
+            "bargeIn": true, "bargeRiseDb": 10 },
   "logs": { "conversationMaxBytes": 262144, "changesMaxBytes": 524288 },
   "stt": { "model": ".../ggml-base.en.bin", "language": "en", "threads": 8 },
   "tts": { "voice": ".../en_GB-alba-medium.onnx", "engine": "piper1", "player": "auto",
@@ -361,9 +392,10 @@ src/voice/listener.ts  wake word, follow-up chain, "anything else?", voice loop
 src/voice/audio.ts     continuous microphone stream and voice activity detection
 src/voice/stt.ts       whisper.cpp transcription
 src/voice/tts.ts       Piper speech, name pronunciation
+src/voice/elevenlabs.ts the opt-in ElevenLabs cloud voice
 src/brain/agent.ts     tool-calling loop and prompt
 src/memory.ts          the notebook: places, facts, quick glances, prompt block
-src/learning.ts        unresolved phrases, routines, examples, corrections, habits, voice
+src/learning.ts        routines, examples, corrections, habits, voice
 src/brain/rules.ts     offline intent parser for common phrases
 src/brain/llm.ts       llama.cpp / OpenAI / Anthropic backends
 src/brain/server.ts    local model lifecycle

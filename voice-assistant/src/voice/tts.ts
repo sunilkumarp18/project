@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileS
 import { dirname, join } from "node:path";
 import { TMP_DIR, VOICES_DIR } from "../paths.ts";
 import { playWav } from "./audio.ts";
+import { elevenSpeak } from "./elevenlabs.ts";
 import type { Config } from "../config.ts";
 
 /**
@@ -114,7 +115,8 @@ export function ttsVoice(cfg: Config): string {
 export function installedVoices(
     cfg: Config,
 ): Array<{ file: string; label: string; path: string; active: boolean; ready: boolean }> {
-    const active = ttsVoice(cfg);
+    // The cloud voice leaves none of the local voices marked as the active one.
+    const active = cfg.tts.provider === "elevenlabs" ? "" : ttsVoice(cfg);
     let files: string[] = [];
     try {
         files = readdirSync(VOICES_DIR).filter((f) => f.endsWith(".onnx")).sort();
@@ -213,19 +215,22 @@ export function pronounce(text: string): string {
         .replace(/\b(?=[A-Z0-9]{2,5}\b)(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*[0-9])[A-Z0-9]+\b/g, (token) => [...token].join(" "));
 }
 
-/** Remove markdown/emoji noise so the voice reads naturally. */
-export function speakable(text: string): string {
-    return pronounce(
-        text
-            .replace(/```[\s\S]*?```/g, " code block ")
-            .replace(/`([^`]*)`/g, "$1")
-            .replace(/[*_#>]+/g, " ")
-            .replace(/\[(.*?)\]\(.*?\)/g, "$1")
-            .replace(/https?:\/\/\S+/g, " link "),
-    )
+/** Text with markdown noise removed, before any pronunciation rewrites. */
+export function plainText(text: string): string {
+    return text
+        .replace(/```[\s\S]*?```/g, " code block ")
+        .replace(/`([^`]*)`/g, "$1")
+        .replace(/[*_#>]+/g, " ")
+        .replace(/\[(.*?)\]\(.*?\)/g, "$1")
+        .replace(/https?:\/\/\S+/g, " link ")
         .replace(/\s+/g, " ")
         .trim()
         .slice(0, 900);
+}
+
+/** Remove markdown/emoji noise so Piper reads the line naturally. */
+export function speakable(text: string): string {
+    return pronounce(plainText(text)).replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -271,7 +276,8 @@ function rawPlayer(rate: number): { cmd: string; args: string[] } | null {
  * hundred milliseconds instead of after the whole sentence has been rendered.
  * Returns false when no streaming player is available, so the caller uses the wav.
  */
-async function speakStream(cfg: Config, text: string): Promise<boolean> {
+async function speakStream(cfg: Config, text: string, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return true;
     const player = rawPlayer(voiceRate(cfg));
     if (!player) return false;
 
@@ -282,6 +288,12 @@ async function speakStream(cfg: Config, text: string): Promise<boolean> {
         cwd: join(ttsBinary(cfg), ".."),
     });
     const play = Bun.spawn([player.cmd, ...player.args], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+    // Interrupted by the user: silence both children at once.
+    const stop = () => {
+        try { play.kill("SIGTERM"); } catch { /* already gone */ }
+        try { piper.kill("SIGTERM"); } catch { /* already gone */ }
+    };
+    signal?.addEventListener("abort", stop, { once: true });
 
     piper.stdin.write(text);
     await piper.stdin.end();
@@ -303,7 +315,9 @@ async function speakStream(cfg: Config, text: string): Promise<boolean> {
     } catch { /* already closed */ }
 
     const [playCode, piperCode] = await Promise.all([play.exited, piper.exited]);
-    return playCode === 0 && piperCode === 0;
+    signal?.removeEventListener("abort", stop);
+    // An interruption is not a failure: do not re-read the whole line afterwards.
+    return (playCode === 0 && piperCode === 0) || signal?.aborted === true;
 }
 
 /** Render text to a wav file with Piper. Returns the wav path. */
@@ -328,19 +342,36 @@ export function synthesize(cfg: Config, text: string, engine = ttsEngine(cfg)): 
 }
 
 /** Speak text aloud (and wait for playback to finish). */
-export async function speak(cfg: Config, text: string): Promise<void> {
-    const clean = speakable(text);
-    if (!clean) return;
+export async function speak(cfg: Config, text: string, opts: { signal?: AbortSignal } = {}): Promise<void> {
+    const plain = plainText(text);
+    if (!plain) return;
     if (!cfg.tts.enabled) {
-        console.log(`\n${cfg.name}: ${clean}\n`);
+        console.log(`\n${cfg.name}: ${plain}\n`);
         return;
     }
+    // The cloud voice does its own pronunciation, so it gets the text without the
+    // Piper-specific rewrites ("dot markdown", spelled-out initialisms).
+    if (cfg.tts.provider === "elevenlabs") {
+        const cloud = await elevenSpeak(cfg, plain, opts.signal);
+        if (cloud.ok) return;
+        if (opts.signal?.aborted) return;
+        // Audio already started: repeat the line locally or let the player error win?
+        // Let it win. Hearing half an answer twice is worse than hearing it once.
+        if (cloud.played) {
+            console.error(`! ElevenLabs voice stopped mid-answer: ${cloud.reason}`);
+            return;
+        }
+        console.error(`! ElevenLabs voice: ${cloud.reason} — using the local voice`);
+    }
+    const clean = speakable(text);
+    if (!clean) return;
     try {
         // Stream straight to the speakers; fall back to a rendered wav if that fails.
-        if (await speakStream(cfg, clean)) return;
+        if (await speakStream(cfg, clean, opts.signal)) return;
+        if (opts.signal?.aborted) return;
         const { wav } = synthesizeWithFallback(cfg, clean);
         try {
-            await playWav(wav, cfg);
+            await playWav(wav, cfg, opts.signal);
         } finally {
             // The answer has been heard; do not keep every rendered line in tmp.
             try { unlinkSync(wav); } catch { /* already removed */ }

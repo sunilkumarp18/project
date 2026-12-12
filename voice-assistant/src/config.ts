@@ -9,7 +9,30 @@ export interface SttConfig {
     threads: number;
 }
 
+export interface ElevenLabsConfig {
+    /** The key file, mode 600. systemd does not inherit the shell's environment. */
+    keyFile: string;
+    /** Read the key from here first, so `nec say` in a shell with the key works too. */
+    apiKeyEnv: string;
+    voiceId: string;
+    /** The name the API reports, kept so the CLI and doctor can show it offline. */
+    voiceName: string;
+    modelId: string;
+    outputFormat: string;
+    /** 0 is steady, 1 is lively. A calmer voice is easier to follow. */
+    stability: number;
+    similarityBoost: number;
+    style: number;
+    speakerBoost: boolean;
+    timeoutMs: number;
+}
+
 export interface TtsConfig {
+    /**
+     * "piper" keeps every word on this machine. "elevenlabs" sends the answer text
+     * to the ElevenLabs API and falls back to Piper when it cannot answer.
+     */
+    provider: "piper" | "elevenlabs";
     /** The 2023 Piper binary. The current engine is the piper1 wrapper beside it. */
     binary: string;
     voice: string;
@@ -31,6 +54,7 @@ export interface TtsConfig {
     /** "pw-play", "aplay", "ffplay" or "none" (prints instead of speaking). */
     player: string;
     enabled: boolean;
+    elevenlabs: ElevenLabsConfig;
 }
 
 export interface LlmConfig {
@@ -81,6 +105,10 @@ export interface WakeConfig {
     chainIdleMs: number;
     /** How long Necro waits for that answer before it ends the chain politely. */
     chainPromptWaitMs: number;
+    /** Let the user talk over an answer; speech stops at once and becomes the next request. */
+    bargeIn: boolean;
+    /** How much louder than its own echo the user must be, in dB. */
+    bargeRiseDb: number;
 }
 
 export interface Config {
@@ -107,6 +135,7 @@ export function defaultConfig(): Config {
             threads: Math.max(4, Math.min(6, Math.floor((Number(process.env.NPROC) || 12) / 2))),
         },
         tts: {
+            provider: "piper",
             binary: join(DATA_DIR, "piper", "piper"),
             // A Scottish female voice: Necro's lead, and a change from the English Jenny.
             // `nec voice jenny` (the clearest in tests), `cori` or `lessac` switch it.
@@ -123,6 +152,24 @@ export function defaultConfig(): Config {
             noiseW: 0.8,
             player: "auto",
             enabled: true,
+            elevenlabs: {
+                // The key is separate from the settings: config.json is readable and
+                // easy to copy around; this file stays 0600.
+                keyFile: join(dirname(CONFIG_FILE), "elevenlabs.key"),
+                apiKeyEnv: "ELEVENLABS_API_KEY",
+                voiceId: "",
+                voiceName: "",
+                // Fast and clear; `nec voice elevenlabs --model eleven_v4` for the
+                // most expressive one, `eleven_multilingual_v2` for steady long reads.
+                modelId: "eleven_flash_v2_5",
+                // 44.1 kHz MP3 is available without a Pro subscription.
+                outputFormat: "mp3_44100_128",
+                stability: 0.4,
+                similarityBoost: 0.75,
+                style: 0,
+                speakerBoost: true,
+                timeoutMs: 15000,
+            },
         },
         llm: {
             // "local" keeps Necro fully offline: no cloud key is ever used.
@@ -156,6 +203,10 @@ export function defaultConfig(): Config {
             chain: true,
             chainIdleMs: 10000,
             chainPromptWaitMs: 7000,
+            // "necro, stop" or a new request in the middle of an answer: stop talking
+            // and listen. The threshold follows the loudness of Necro's own voice.
+            bargeIn: true,
+            bargeRiseDb: 10,
         },
         policy: {
             readRoots: ["~"],

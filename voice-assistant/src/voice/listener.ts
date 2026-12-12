@@ -7,6 +7,7 @@ import { logConversation } from "../log.ts";
 import { learnIfDue } from "../memory.ts";
 import { runTool } from "../tools.ts";
 import { acceptWakeCase, allWakeWords, autoHabitDue, learnWakeMishearing, rejectWakeCandidate } from "../learning.ts";
+import { bargeThreshold, looksLikeEcho } from "./barge.ts";
 import type { Config } from "../config.ts";
 
 export interface WakeMatch {
@@ -106,6 +107,80 @@ const CHAIN_BYE = [
 
 function pick<T>(items: T[]): T {
     return items[Math.floor(Math.random() * items.length)];
+}
+
+/** Warn once per process when the speakers make interruption impossible. */
+let warnedAboutEcho = false;
+
+/**
+ * Speak an answer and listen at the same time. The first word over the echo stops
+ * the player in the same beat, then the sentence is read to its end and returned as
+ * the next request. Null means the answer finished without an interruption.
+ */
+async function speakAnswer(
+    cfg: Config,
+    text: string,
+    mic: MicStream,
+    opts: { verbose?: boolean } = {},
+): Promise<string | null> {
+    if (!cfg.wake.bargeIn) {
+        await speak(cfg, text);
+        return null;
+    }
+    const playAbort = new AbortController();
+    const watchAbort = new AbortController();
+    const speaking = speak(cfg, text, { signal: playAbort.signal });
+    // Let the answer start, then measure what our own voice sounds like through the
+    // microphone. On open laptop speakers that echo is louder than a person, so an
+    // interruption cannot be told apart from the answer itself.
+    await Bun.sleep(250);
+    const echo = await mic.medianDb(400);
+    if (echo > -30) {
+        if (!warnedAboutEcho) {
+            warnedAboutEcho = true;
+            if (opts.verbose) console.log("  (interruptions need headphones: the speakers are too loud at the microphone)");
+        }
+        await speaking;
+        return null;
+    }
+    const threshold = bargeThreshold(echo, cfg.wake.bargeRiseDb ?? 10);
+    let spoke = false;
+    const listening = mic.next({
+        signal: watchAbort.signal,
+        // The answer decides when this starts; twenty seconds caps a monologue.
+        waitMs: 120000,
+        maxMs: 20000,
+        thresholdDb: threshold,
+        // 240 ms of speech: long enough to reject a door or a click.
+        minSpeechFrames: 12,
+        hangoverMs: 450,
+        // A short pre-roll keeps the tail of the answer out of the recording.
+        prerollFrames: 6,
+        // 200 ms of a clearly louder voice: a syllable of our own echo is not enough.
+        announceFrames: 10,
+        onSpeech: () => {
+            spoke = true;
+            playAbort.abort();
+        },
+    });
+    try {
+        await speaking;
+        // Words that start exactly as the answer ends are still a request: only stop
+        // the watcher when the answer finished without a voice over it.
+        if (!spoke) watchAbort.abort();
+        const heard = await listening;
+        if (!heard) return null;
+        mic.flush();
+        const text2 = transcribePcm(cfg, heard.pcm).text.trim();
+        if (!text2) return null;
+        if (looksLikeEcho(text2, text)) {
+            if (opts.verbose) console.log(`  (echo of my own voice: ${text2})`);
+            return null;
+        }
+        return text2;
+    } finally {
+        watchAbort.abort();
+    }
 }
 
 export interface VoiceLoopOptions {
@@ -321,7 +396,7 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
 
             opts.onStatus?.(tts.ok ? "speaking" : "idle");
             const voiceStarted = Date.now();
-            await speak(cfg, turn.answer);
+            const interruption = await speakAnswer(cfg, turn.answer, mic, { verbose: opts.verbose });
             const voiceMs = Date.now() - voiceStarted;
             // Logged after speaking so the line records where the time actually went.
             logConversation({
@@ -332,6 +407,16 @@ export async function runVoiceLoop(cfg: Config, opts: VoiceLoopOptions = {}): Pr
                 answer: turn.answer,
                 timing: { sttMs, brainMs, voiceMs },
             }, cfg.logs?.conversationMaxBytes);
+
+            if (interruption) {
+                // The user talked over the answer: answer that next, without a wake word.
+                if (opts.verbose) console.log(`  (interrupted) ${interruption}`);
+                pending = interruption;
+                inChain = chaining;
+                conversationUntil = Date.now() + cfg.wake.conversationMs;
+                if (opts.once) break;
+                continue;
+            }
 
             mic.flush();
             // Stay in the conversation: the next request needs no wake word.

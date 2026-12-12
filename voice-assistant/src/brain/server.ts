@@ -29,6 +29,9 @@ export function usingGpu(): boolean {
 
 /** Models this build supports, best first. A larger file wins once it is complete. */
 const MODEL_PREFERENCE = [
+    // A 7B coder at Q3 fits the 4 GB GTX 1650 and writes far better TypeScript than
+    // the 3B; the 3B stays as the fallback when the big file is missing or partial.
+    "qwen2.5-coder-7b-instruct-q3_k_m.gguf",
     "qwen2.5-3b-instruct-q4_k_m.gguf",
     "qwen2.5-1.5b-instruct-q4_k_m.gguf",
     "llama-3.2-3b-instruct-q4_k_m.gguf",
@@ -54,6 +57,7 @@ export function modelFile(cfg: Config): string {
 const MIN_BYTES: Record<string, number> = {
     // Exact published sizes (from the download's content-length), so a download
     // that stalls at 90% is never mistaken for a finished model.
+    "qwen2.5-coder-7b-instruct-q3_k_m.gguf": 3_808_391_104,
     "qwen2.5-3b-instruct-q4_k_m.gguf": 2_104_932_768,
     "qwen2.5-1.5b-instruct-q4_k_m.gguf": 1_117_320_736,
     "llama-3.2-3b-instruct-q4_k_m.gguf": 2_000_000_000,
@@ -161,6 +165,9 @@ export async function startServer(cfg: Config, { quiet = false } = {}): Promise<
     const attempts: Array<{ binary: string; gpuLayers: string }> = [];
     if (usingGpu()) {
         attempts.push({ binary: gpuBinary(), gpuLayers: "99" });
+        // A 7B does not always fit a 4 GB card with a full context: keep most of it on
+        // the GPU and let the rest live in RAM rather than dropping to the CPU entirely.
+        attempts.push({ binary: gpuBinary(), gpuLayers: "24" });
         attempts.push({ binary: join(LLAMA_DIR, "llama-server"), gpuLayers: "0" });
     } else {
         attempts.push({ binary: join(LLAMA_DIR, "llama-server"), gpuLayers: "0" });

@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { createInterface } from "node:readline/promises";
-import { appendFileSync, existsSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { stdin, stdout } from "node:process";
 import { join } from "node:path";
 import { loadConfig, saveConfig, configPath, type Config } from "./config.ts";
@@ -18,6 +18,7 @@ import {
 import { MicStream, recordUtterance, detectPlayer, micAvailable } from "./voice/audio.ts";
 import { transcribePcm, sttReady, whisperModel } from "./voice/stt.ts";
 import { speak, ttsReady, ttsProbe, ttsVoice, installedVoices } from "./voice/tts.ts";
+import { elevenProbe, elevenStatus, elevenVoices, saveElevenKey } from "./voice/elevenlabs.ts";
 import { runVoiceLoop, extractWake } from "./voice/listener.ts";
 import { learnDaily, learnIfDue, learningLogTail, memoryReport, rememberFact, forgetFact, forgetSkill, forgetPlace, forgetJournal, forgetActivity } from "./memory.ts";
 import {
@@ -40,6 +41,9 @@ function usage(): void {
   nec chat               text conversation loop
   nec say "text"         speak out loud
   nec voice [name] [--quiet]   list the voices, or switch and hear a sample (alba, jenny, cori)
+  nec voice elevenlabs [--list] [--voice ID] [--model ID] [--key-stdin | --key-file PATH]
+                         use the ElevenLabs cloud voice; it falls back to the local one
+  nec voice piper        switch back to the local voice
   nec memory [show|learn|note|log|forget|consolidate]  what Necro learned; log shows its own trail
   nec habits [--force]   habits noticed in the audit log (suggestions only)
   nec curious            ask about one installed app Necro has not seen mentioned
@@ -262,20 +266,37 @@ function policyCommand(cfg: Config, args: string[]): void {
 }
 
 async function voiceCommand(cfg: Config, args: string[]): Promise<void> {
+    const sub = (args[0] ?? "").toLowerCase();
+    if (sub === "elevenlabs" || sub === "eleven" || sub === "cloud") {
+        await elevenVoiceCommand(cfg, args.slice(1));
+        return;
+    }
+    if (sub === "piper" || sub === "local") {
+        cfg.tts.provider = "piper";
+        saveConfig(cfg);
+        console.log(`voice: local Piper (${ttsVoice(cfg).split("/").pop()})`);
+        const note = await restartServiceIfRunning(cfg);
+        if (note) console.log(`  (${note})`);
+        return;
+    }
     const voices = installedVoices(cfg);
     // --quiet keeps the command scriptable: save the choice, play nothing.
     const quiet = args.some((arg) => arg === "--quiet" || arg === "--no-preview");
     const want = args.filter((arg) => !arg.startsWith("--")).join(" ").trim().toLowerCase();
     if (!want) {
+        if (cfg.tts.provider === "elevenlabs") {
+            const name = cfg.tts.elevenlabs.voiceName || cfg.tts.elevenlabs.voiceId || "(no voice chosen)";
+            console.log(`  * ElevenLabs ${name} — ${cfg.tts.elevenlabs.modelId} (cloud; local voice as fallback)`);
+        }
         if (!voices.length) {
-            console.log("no voices installed — run: nec setup");
+            console.log("no local voices installed — run: nec setup");
             return;
         }
         for (const voice of voices) {
             const note = voice.ready ? "" : "   (incomplete download — not usable)";
             console.log(`  ${voice.active ? "*" : " "} ${voice.file.padEnd(26)} ${voice.label}${note}`);
         }
-        console.log("\nswitch with: nec voice cori");
+        console.log("\nswitch with: nec voice cori, or nec voice elevenlabs --list for the cloud voices");
         return;
     }
     const hit = voices.find((v) => v.file.toLowerCase().includes(want) || v.label.toLowerCase().includes(want));
@@ -303,6 +324,105 @@ async function voiceCommand(cfg: Config, args: string[]): Promise<void> {
     if (!quiet && process.stdout.isTTY) {
         const name = hit.label.split(" — ")[0];
         await speak(cfg, `Hello. This is ${cfg.name}. I'm speaking with the ${name} voice now. Is this clearer?`);
+    }
+}
+
+/**
+ * `nec voice elevenlabs ...`: the key goes to a 0600 file, never to config.json and
+ * never into the conversation log. The service restarts so the new voice is the one
+ * that answers, not only the one that prints.
+ */
+async function elevenVoiceCommand(cfg: Config, args: string[]): Promise<void> {
+    const value = (flag: string): string | undefined => {
+        const at = args.indexOf(flag);
+        const next = at >= 0 ? args[at + 1] : undefined;
+        // `--voice --list` is a missing value, not a voice called "--list".
+        return next && !next.startsWith("--") ? next : undefined;
+    };
+    const quiet = args.includes("--quiet");
+    const keyFile = value("--key-file");
+    let keySaved = false;
+
+    if (args.includes("--key-stdin") || keyFile) {
+        try {
+            // stdin keeps the key out of the process list and the shell history.
+            const raw = keyFile ? readFileSync(keyFile, "utf8") : readFileSync(0, "utf8");
+            const saved = saveElevenKey(cfg, raw);
+            keySaved = true;
+            console.log(`ElevenLabs key saved to ${saved} (mode 600; not in config.json)`);
+        } catch (err) {
+            console.error(`! ${(err as Error).message}`);
+            process.exit(1);
+        }
+    }
+
+    const model = value("--model");
+    if (model) {
+        cfg.tts.elevenlabs.modelId = model;
+        saveConfig(cfg);
+        console.log(`model: ${model}`);
+    }
+
+    const voice = value("--voice");
+    if (voice) {
+        cfg.tts.elevenlabs.voiceId = voice;
+        cfg.tts.elevenlabs.voiceName = "";
+        try {
+            const hit = (await elevenVoices(cfg)).find(
+                (v) => v.id === voice || v.name.toLowerCase() === voice.toLowerCase(),
+            );
+            if (hit) {
+                cfg.tts.elevenlabs.voiceId = hit.id;
+                cfg.tts.elevenlabs.voiceName = hit.name;
+            }
+        } catch {
+            // A key may not be set yet; the id alone is still a valid choice.
+        }
+        saveConfig(cfg);
+        const name = cfg.tts.elevenlabs.voiceName;
+        console.log(`voice id: ${cfg.tts.elevenlabs.voiceId}${name ? ` (${name})` : ""}`);
+    }
+
+    if (args.includes("--list")) {
+        try {
+            const list = await elevenVoices(cfg);
+            if (!list.length) {
+                console.log("no voices on this account — add one at elevenlabs.io");
+            } else {
+                for (const v of list) {
+                    const mark = v.id === cfg.tts.elevenlabs.voiceId ? "*" : " ";
+                    const labels = v.labels.length ? ` — ${v.labels.join(", ")}` : "";
+                    console.log(`  ${mark} ${v.id.padEnd(24)} ${v.name}${labels}`);
+                }
+                if (!cfg.tts.elevenlabs.voiceId) console.log("\npick one with: nec voice elevenlabs --voice <id>");
+            }
+        } catch (err) {
+            console.error(`! ${(err as Error).message}`);
+            process.exit(1);
+        }
+        return;
+    }
+
+    const status = elevenStatus(cfg);
+    if (!status.ok) {
+        // A key that was just saved should not be followed by "add the key".
+        if (keySaved && !cfg.tts.elevenlabs.voiceId) {
+            console.log("key saved. Now pick a voice: nec voice elevenlabs --list");
+            return;
+        }
+        console.error(`! ${status.reason}`);
+        console.error("  add the key:  printf '%s' \"$KEY\" | nec voice elevenlabs --key-stdin");
+        console.error("  list voices:  nec voice elevenlabs --list");
+        process.exit(1);
+    }
+
+    cfg.tts.provider = "elevenlabs";
+    saveConfig(cfg);
+    console.log(`voice: ElevenLabs ${cfg.tts.elevenlabs.voiceName || status.voiceId} (${cfg.tts.elevenlabs.modelId})`);
+    const note = await restartServiceIfRunning(cfg);
+    if (note) console.log(`  (${note})`);
+    if (!quiet && process.stdout.isTTY) {
+        await speak(cfg, `Hello. This is ${cfg.name}, speaking with the new ElevenLabs voice. Is this clearer?`);
     }
 }
 
@@ -370,18 +490,39 @@ async function doctor(cfg: Config): Promise<void> {
     line(existsSync(RUNTIME_DIR), "runtime folder", RUNTIME_DIR);
     const stt = sttReady(cfg);
     line(stt.ok, "speech to text", stt.ok ? cfg.stt.binary : stt.reason);
-    const tts = ttsReady(cfg);
-    if (!tts.ok) {
-        line(false, "text to speech", tts.reason);
-    } else {
-        const probe = ttsProbe(cfg);
+    if (cfg.tts.provider === "elevenlabs") {
+        // Read the voice metadata instead of a sample: the check costs no credits.
+        const cloud = await elevenProbe(cfg);
         line(
-            probe.ok,
+            cloud.ok ? true : "warn",
             "text to speech",
-            probe.ok
-                ? `${probe.voice} (${probe.engine === "piper1" ? "current engine" : "2023 fallback"})`
-                : probe.reason ?? "could not render a test sentence",
+            cloud.ok ? `${cloud.voice}; Piper is the fallback` : `${cloud.reason} — using the local voice`,
         );
+        // Render a test sentence, not just look for the file: the fallback is only a
+        // fallback if it can actually speak.
+        const local = ttsReady(cfg);
+        const fallback = local.ok ? ttsProbe(cfg) : null;
+        line(
+            fallback?.ok ? true : "warn",
+            "local voice (fallback)",
+            fallback?.ok
+                ? `${ttsVoice(cfg)} (${fallback.engine === "piper1" ? "current engine" : "2023 fallback"})`
+                : fallback?.reason ?? local.reason,
+        );
+    } else {
+        const tts = ttsReady(cfg);
+        if (!tts.ok) {
+            line(false, "text to speech", tts.reason);
+        } else {
+            const probe = ttsProbe(cfg);
+            line(
+                probe.ok,
+                "text to speech",
+                probe.ok
+                    ? `${probe.voice} (${probe.engine === "piper1" ? "current engine" : "2023 fallback"})`
+                    : probe.reason ?? "could not render a test sentence",
+            );
+        }
     }
     line(detectPlayer() !== "none", "audio player", detectPlayer());
     line(micAvailable(), "microphone", "arecord + capture device");
