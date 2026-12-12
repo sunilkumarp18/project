@@ -406,107 +406,6 @@ export function fewShotPrompt(utterance: string, limit = 5): string {
     return lines.join("\n");
 }
 
-/* ---------------------------------------------------------------- unresolved */
-
-export function recordUnresolved(utterance: string, source: Source): Unresolved {
-    const clean = clampText(utterance, 240);
-    const item = mutate((l) => {
-        let found = l.unresolved.find((u) => u.status === "open" && norm(u.utterance) === norm(clean));
-        if (!found) {
-            found = { id: id("un"), utterance: clean, at: stamp(), askedAt: Date.now(), status: "open", source, seq: nextSeq(l), createdAt: Date.now() };
-            l.unresolved.unshift(found);
-        } else {
-            found.askedAt = Date.now();
-            found.seq = nextSeq(l);
-        }
-        // A new unknown phrase means the previous non-risk question was not
-        // answered; do not let it consume this phrase's next command. A pending
-        // high-risk routine is cleared by the turn gate, never here.
-        if (l.pending && l.pending.kind !== "routine") l.pending = null;
-        logLearn(`unresolved: ${clean}`);
-        return found;
-    });
-    return item;
-}
-
-export function unresolvedQuestion(item: Unresolved): string {
-    return `Earlier you said "${item.utterance}" and I didn't know what it meant. What should I do when you say that?`;
-}
-
-export function unresolvedSaved(item: Unresolved): string {
-    return `I didn't catch what "${item.utterance}" means. I'll ask you about it next time.`;
-}
-
-/**
- * Ask an open unresolved phrase at the end of a later, ordinary turn. The phrase
- * is deliberately not turned into a pending answer in the same turn it was heard:
- * otherwise the user's next real command would be consumed as its definition.
- */
-export function askUnresolvedLater(): { item: Unresolved; question: string } | null {
-    const l = readLearning();
-    if (l.pending) {
-        if (!pendingExpired(l.pending)) return null;
-        clearPending();
-    }
-    const now = Date.now();
-    const item = l.unresolved.find((u) =>
-        u.status === "open" &&
-        now - u.askedAt > 5_000 &&
-        (!u.lastAskedAt || now - u.lastAskedAt > 10 * 60 * 1000),
-    );
-    if (!item) return null;
-    mutate((state) => {
-        const found = state.unresolved.find((u) => u.id === item.id);
-        if (found) {
-            found.lastAskedAt = now;
-            found.seq = nextSeq(state);
-        }
-        state.pending = { kind: "unresolved", id: item.id, askedAt: now };
-    });
-    return { item, question: unresolvedQuestion(item) };
-}
-
-export function takeUnresolvedAnswer(
-    text: string,
-): { kind: "answer"; item: Unresolved } | { kind: "repeat"; item: Unresolved } | { kind: "dismissed"; item: Unresolved } | null {
-    const pending = readLearning().pending;
-    if (!pending || pending.kind !== "unresolved") return null;
-    if (pendingExpired(pending)) {
-        mutate((l) => { if (l.pending?.kind === "unresolved" && l.pending.id === pending.id) l.pending = null; });
-        return null;
-    }
-    const item = readLearning().unresolved.find((u) => u.id === pending.id && u.status === "open");
-    if (!item) return null;
-    const clean = norm(text);
-    if (/^(?:forget it|forget that)$/i.test(clean)) {
-        // "Forget that" is a deletion, not just a status change.
-        mutate((l) => {
-            l.unresolved = l.unresolved.filter((u) => u.id !== item.id);
-            if (l.pending?.kind === "unresolved" && l.pending.id === item.id) l.pending = null;
-        });
-        logLearn(`forgot unresolved: ${item.utterance}`);
-        return { kind: "dismissed", item };
-    }
-    if (/^(?:no|nope|never ?mind|cancel|nothing)$/i.test(clean)) {
-        finishUnresolved(item.id, "dismissed");
-        return { kind: "dismissed", item };
-    }
-    if (clean === norm(item.utterance)) return { kind: "repeat", item };
-    return { kind: "answer", item };
-}
-
-export function finishUnresolved(itemId: string, status: "taught" | "dismissed"): void {
-    mutate((l) => {
-        const item = l.unresolved.find((u) => u.id === itemId);
-        if (item) item.status = status;
-        if (l.pending?.kind === "unresolved" && l.pending.id === itemId) l.pending = null;
-    });
-}
-
-export function openUnresolved(limit = 8): Unresolved[] {
-    return readLearning().unresolved.filter((u) => u.status === "open").slice(0, limit);
-}
-
 /* ------------------------------------------------------------------ routines */
 
 const HIGH_RISK = new Set([
@@ -619,12 +518,13 @@ export function setPendingRoutine(routine: Routine): void {
 
 export function takePendingRoutine(): Routine | null {
     const l = readLearning();
-    if (!l.pending || l.pending.kind !== "routine") return null;
-    if (pendingExpired(l.pending)) {
+    const pending = l.pending;
+    if (!pending || pending.kind !== "routine") return null;
+    if (pendingExpired(pending)) {
         mutate((state) => { state.pending = null; });
         return null;
     }
-    return l.routines.find((r) => r.id === l.pending?.id) ?? null;
+    return l.routines.find((r) => r.id === pending.id) ?? null;
 }
 
 /**
@@ -886,12 +786,13 @@ export function habitSuggestion(now = new Date(), force = false): { habit: Habit
 
 export function takeHabitReply(text: string): { habit: Habit; accepted: boolean } | null {
     const l = readLearning();
-    if (!l.pending || l.pending.kind !== "habit") return null;
-    if (pendingExpired(l.pending)) {
+    const pending = l.pending;
+    if (!pending || pending.kind !== "habit") return null;
+    if (pendingExpired(pending)) {
         mutate((state) => { state.pending = null; });
         return null;
     }
-    const habit = l.habits.find((h) => h.id === l.pending?.id);
+    const habit = l.habits.find((h) => h.id === pending.id);
     if (!habit) return null;
     const yes = /^(?:yes|yeah|yep|sure|okay|ok|do it|please do|go ahead)\b/i.test(text.trim());
     const no = /^(?:no|nope|not now|no thanks|skip|cancel|never ?mind|stop)\b/i.test(text.trim());
@@ -1389,18 +1290,17 @@ export function learningReport(): string {
     lines.push(`learning   ${LEARNING_FILE}`);
     lines.push(`examples   ${l.examples.filter((e) => e.confirmed).length} confirmed (${l.examples.length} total)`);
     lines.push(`routines   ${l.routines.length}`);
-    lines.push(`unresolved ${l.unresolved.filter((u) => u.status === "open").length} open`);
     lines.push(`corrections ${l.corrections.length}`);
     lines.push(`habits     ${l.habits.length}${l.habits.some((h) => h.auto) ? ` (${l.habits.filter((h) => h.auto).length} automatic)` : ""}`);
     lines.push(`wake cases ${l.wake.length}`);
     lines.push(`curiosity  ${l.curiosity.length} asked`);
-    if (l.pending && !pendingExpired(l.pending)) lines.push(`waiting    ${l.pending.kind} (${l.pending.id})`);
-    if (l.lastConsolidated) lines.push(`consolidated ${l.lastConsolidated}`);
-    const open = l.unresolved.filter((u) => u.status === "open").slice(0, 6);
-    if (open.length) {
-        lines.push("", "waiting to learn:");
-        for (const u of open) lines.push(`  ${u.utterance}   (${u.at}) [${u.source}]`);
+    const pending = l.pending;
+    if (pending && !pendingExpired(pending)) {
+        // An approval slot is keyed by tool and phrase, not by an id.
+        const id = "id" in pending ? ` (${pending.id})` : "";
+        lines.push(`waiting    ${pending.kind}${id}`);
     }
+    if (l.lastConsolidated) lines.push(`consolidated ${l.lastConsolidated}`);
     if (l.routines.length) {
         lines.push("", "routines:");
         for (const r of l.routines.slice(0, 10)) lines.push(`  "${r.phrase}" → ${describeSteps(r.steps)}${r.risk === "high" ? " [asks first]" : ""} [${r.source}]`);

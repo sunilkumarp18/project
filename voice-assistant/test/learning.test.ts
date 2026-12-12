@@ -115,21 +115,15 @@ describe("wake learning", () => {
 });
 
 describe("turn ordering and approvals", () => {
-    test("an exact routine phrase runs before a pending unresolved answer", async () => {
+    test("a saved routine still runs", async () => {
         const config = cfg();
         learning.saveRoutine("work mode", [{ tool: "system_status", args: { topic: "time" } }], "typed");
-        learning.recordUnresolved("work mode", "typed");
-        await Bun.sleep(5100);
-        expect(learning.askUnresolvedLater()).not.toBeNull();
 
         const turn = await agent.runTurn(config, "work mode");
         expect(turn.calls[0]?.tool).toBe("system_status");
         expect(turn.answer).not.toContain("Earlier you said");
-        // The deferred question must no longer be waiting. The pending slot itself can
-        // hold a curiosity question asked right after the routine, which is a different
-        // kind of pending and must not be mistaken for the unresolved one.
         expect(learning.loadLearning().pending?.kind).not.toBe("unresolved");
-    }, 10_000);
+    });
 
     test("a risky one-off uses an approval slot, not a saved routine", async () => {
         const config = cfg();

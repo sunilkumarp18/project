@@ -105,8 +105,8 @@ ExecStart=${process.execPath} ${CLI} __daemon
 Restart=on-failure
 RestartSec=5
 WorkingDirectory=${join(import.meta.dir, "..")}
-StandardOutput=append:${DAEMON_LOG}
-StandardError=append:${DAEMON_LOG}
+# Output goes to the journal (the default). cli.ts also mirrors console lines into
+# DAEMON_LOG; pointing systemd at the same file wrote every line twice.
 # The assistant does not need privilege changes, kernel control or a writable
 # system tree. Keep the user service useful without giving a voice command a way
 # to widen its own reach. (ProtectKernelModules is left out: a user service cannot
