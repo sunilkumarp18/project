@@ -1,0 +1,9 @@
+{
+  "port": 8779,
+  "host": "0.0.0.0",
+  "width": 1440,
+  "height": 960,
+  "fps": 15,
+  "quality": 70,
+  "viewOnly": false
+}
