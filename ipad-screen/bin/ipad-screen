@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-# Launcher so the project can be run straight from a checkout.
-set -euo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec bun "$here/../src/cli.ts" "$@"
