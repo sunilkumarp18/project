@@ -68,7 +68,7 @@ function systemMonotonic(): number {
   if (!monotonic) {
     try {
       const lib = dlopen("libc.so.6", {
-        clock_gettime: { args: [FFiType.i32, FFiType.ptr], returns: FFiType.i32 },
+        clock_gettime: { args: [FFIType.i32, FFIType.ptr], returns: FFIType.i32 },
       });
       const spec = new BigInt64Array(2);
       if (lib.symbols.clock_gettime(1 /* CLOCK_MONOTONIC */, spec) === 0) {
