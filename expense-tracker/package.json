@@ -1,0 +1,24 @@
+{
+  "name": "saldo-expense-tracker",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Saldo – private expense tracker for Germany",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "start:lan": "HOST=0.0.0.0 node server.js",
+    "test": "node --test test/*.test.js",
+    "site:build": "node site/build.mjs",
+    "site:dev": "node site/build.mjs && wrangler dev --config site/wrangler.jsonc --port 8787 --ip 127.0.0.1"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@freebuff/auth": "^0.1.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "wrangler": "^4.170.0"
+  }
+}

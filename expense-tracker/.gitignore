@@ -1,0 +1,11 @@
+node_modules/
+data/
+.env
+.dev.vars
+site/.dev.vars
+*.log
+.wrangler/
+site/.wrangler/
+site/dist/
+site/public/
+site/src/generated/

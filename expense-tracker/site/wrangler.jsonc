@@ -1,0 +1,28 @@
+// Local development config for `wrangler dev`. The deployed site gets its bindings,
+// auth client ID and origin from Sites (see expense-tracker/SITE.md).
+// DEV_USER_* is ONLY for local testing: the Worker ignores it unless APP_ORIGIN is loopback.
+{
+  "name": "saldo-site-dev",
+  "compatibility_date": "2026-12-06",
+  "main": "dist/worker.js",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "vars": {
+    "FREEBUFF_CLIENT_ID": "d2d4759c-4a9a-4e3c-8347-32fcb35b958b",
+    "FREEBUFF_ISSUER": "https://freebuff.com/oidc",
+    "APP_ORIGIN": "http://localhost:8787",
+    "DEV_USER_SUB": "dev-local-user",
+    "DEV_USER_NAME": "Local Dev",
+    "DEV_USER_EMAIL": "dev@example.test"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "saldo-site-local",
+      "database_id": "11111111-2222-4333-8444-555555555555"
+    }
+  ]
+}

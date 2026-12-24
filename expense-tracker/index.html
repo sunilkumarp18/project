@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F4F1EA">
+<meta name="description" content="Saldo — a private expense tracker for Germany. Add expenses by hand, split shared costs, set budgets and see where your money goes.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231D6047'/%3E%3Ctext x='32' y='45' font-family='Georgia,serif' font-size='40' font-weight='700' text-anchor='middle' fill='%23FAF6EB'%3E%E2%82%AC%3C/text%3E%3C/svg%3E">
+<title>Saldo — Personal Expense Tracker</title>
+<script>
+(function () {
+  try {
+    var raw = JSON.parse(localStorage.getItem('saldo.v1') || 'null');
+    var pref = raw && raw.settings && raw.settings.theme;
+    var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    document.documentElement.setAttribute('data-theme', pref === 'dark' || (pref !== 'light' && dark) ? 'dark' : 'light');
+  } catch (e) { document.documentElement.setAttribute('data-theme', 'light'); }
+})();
+</script>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="app-shell">
+  <aside class="sidebar" aria-label="Main navigation">
+    <a class="brand" href="#overview" data-nav="overview" aria-label="Saldo — Overview"><span class="brand-mark" aria-hidden="true">€</span><span class="brand-name">saldo<span class="brand-dot">.</span></span></a>
+    <button class="btn btn-primary sidebar-add" type="button" data-action="open-add"><span class="btn-ico" data-ico="plus"></span><span>Add expense</span><kbd>N</kbd></button>
+    <nav class="side-nav" id="side-nav" aria-label="Sections"></nav>
+    <div class="side-foot">
+      <div class="privacy-note">
+        <span class="privacy-ico" data-ico="shield"></span>
+        <div><strong>Private by design</strong><span id="privacy-text">Works offline. Your data stays in this browser.</span></div>
+      </div>
+      <button class="theme-toggle side-theme" type="button" data-action="toggle-theme" aria-label="Switch color theme"><span class="theme-ico" data-ico="moon"></span><span class="theme-label">Dark mode</span></button>
+    </div>
+  </aside>
+  <header class="mobile-top">
+    <a class="brand brand-mobile" href="#overview" data-nav="overview" aria-label="Saldo — Overview"><span class="brand-mark" aria-hidden="true">€</span><span class="brand-name">saldo<span class="brand-dot">.</span></span></a>
+    <div class="mobile-top-actions">
+      <button class="mobile-add" type="button" data-action="open-add" aria-label="Add expense"><span data-ico="plus"></span><span>Add</span></button>
+      <button class="icon-btn mobile-theme" type="button" data-action="toggle-theme" aria-label="Switch color theme"><span class="theme-ico" data-ico="moon"></span></button>
+    </div>
+  </header>
+  <main class="main" id="main" tabindex="-1">
+    <div id="view-root" class="view"></div>
+  </main>
+  <button class="fab" type="button" data-action="open-add" aria-label="Add expense"><span data-ico="plus"></span></button>
+  <nav class="bottom-nav" id="bottom-nav" aria-label="Sections"></nav>
+</div>
+<div id="modal-root"></div>
+<div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+<input type="file" id="restore-file" accept=".json,application/json" hidden>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
