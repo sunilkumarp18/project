@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "type": "module",
   "description": "A local-first collector's album for Pokémon pages, stored only in your browser.",
+  "license": "MIT",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
