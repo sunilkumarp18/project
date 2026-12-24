@@ -1,0 +1,1037 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    background-color: #0b1315;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: #0b1315;
+    background-image:
+      radial-gradient(1200px 620px at 86% -8%, rgba(92, 139, 158, 0.28) 0%, rgba(92, 139, 158, 0) 62%),
+      radial-gradient(900px 540px at -6% 16%, rgba(196, 116, 76, 0.18) 0%, rgba(196, 116, 76, 0) 60%),
+      radial-gradient(900px 520px at 50% 112%, rgba(84, 124, 108, 0.18) 0%, rgba(84, 124, 108, 0) 64%);
+    background-attachment: fixed;
+    color: #f6efe2;
+    font-family: 'Manrope Variable', Manrope, ui-sans-serif, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  .font-display {
+    font-optical-sizing: auto;
+    font-variation-settings: 'SOFT' 35, 'WONK' 1;
+  }
+
+  /* Faint paper grain above the background, below the app. */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    opacity: 0.05;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.7'/%3E%3C/svg%3E");
+  }
+
+  #root {
+    position: relative;
+    z-index: 1;
+    isolation: isolate;
+  }
+
+  ::selection {
+    background: rgba(242, 139, 107, 0.35);
+    color: #fff8ee;
+  }
+
+  button,
+  input,
+  textarea {
+    font: inherit;
+  }
+
+  button {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  input[type='search']::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer components {
+  .vault-field {
+    width: 100%;
+    border-radius: 1rem;
+    border: 1px solid #304147;
+    background-color: #10191c;
+    padding: 0.875rem 1rem;
+    font-family: 'Manrope Variable', Manrope, ui-sans-serif, system-ui, sans-serif;
+    font-size: 15px;
+    font-weight: 500;
+    line-height: 1.6;
+    color: #f6efe2;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.3);
+    transition:
+      border-color 180ms ease,
+      box-shadow 180ms ease,
+      background-color 180ms ease;
+  }
+
+  .vault-field::placeholder {
+    color: #8e9892;
+    font-weight: 450;
+    opacity: 1;
+  }
+
+  .vault-field:hover {
+    border-color: #465a62;
+  }
+
+  .vault-field:focus {
+    outline: none;
+    border-color: #8fb7c9;
+    background-color: #0d1619;
+    box-shadow: 0 0 0 4px rgba(143, 183, 201, 0.16);
+  }
+
+  .vault-field option {
+    background-color: #10191c;
+    color: #f6efe2;
+  }
+
+  .vault-name-field {
+    width: 100%;
+    border-radius: 1rem;
+    border: 1px solid #304147;
+    background-color: #10191c;
+    padding: 0.95rem 1rem;
+    font-family: 'Fraunces Variable', Fraunces, Georgia, serif;
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.015em;
+    color: #f6efe2;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.3);
+    transition:
+      border-color 180ms ease,
+      box-shadow 180ms ease,
+      background-color 180ms ease;
+  }
+
+  @media (min-width: 640px) {
+    .vault-name-field {
+      padding: 1.05rem 1.25rem;
+      font-size: 28px;
+    }
+  }
+
+  .vault-name-field::placeholder {
+    color: #8e9892;
+    font-style: italic;
+    font-weight: 450;
+    letter-spacing: -0.005em;
+    opacity: 1;
+  }
+
+  .vault-name-field:hover {
+    border-color: #465a62;
+  }
+
+  .vault-name-field:focus {
+    outline: none;
+    border-color: #8fb7c9;
+    background-color: #0d1619;
+    box-shadow: 0 0 0 4px rgba(143, 183, 201, 0.16);
+  }
+
+  /* Current-batch strip: 15 cells per row on phones, all 30 on wider screens. */
+  .batch-ledger {
+    display: grid;
+    grid-template-columns: repeat(var(--batch-cols, 15), minmax(0, 1fr));
+    gap: 0.3rem;
+  }
+
+  @media (min-width: 640px) {
+    .batch-ledger {
+      grid-template-columns: repeat(var(--batch-cols-wide, 30), minmax(0, 1fr));
+      gap: 0.35rem;
+    }
+  }
+
+  /* Quiet diagonal hatch for sealed pages, like closed album pockets. */
+  .sealed-pocket {
+    background-image: repeating-linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.022) 0,
+      rgba(255, 255, 255, 0.022) 1px,
+      transparent 1px,
+      transparent 9px
+    );
+  }
+
+  .kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.35rem;
+    height: 1.35rem;
+    padding: 0 0.3rem;
+    border-radius: 0.4rem;
+    border: 1px solid #46545a;
+    background: #253136;
+    color: #c9c2b6;
+    font-family: 'Manrope Variable', Manrope, ui-sans-serif, system-ui, sans-serif;
+    font-size: 0.62rem;
+    font-weight: 800;
+    line-height: 1;
+    letter-spacing: 0;
+    text-transform: none;
+    box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+  }
+
+  /* User-built sprite groups stack in one column on narrow screens and share
+     one box column grid, so cards line up and boxes keep the same size and
+     columns from one group to the next. A group with one box stays compact
+     and leaves no empty columns inside its card. */
+  .sprite-group-grid-wrap {
+    container-type: inline-size;
+  }
+
+  .sprite-group-grid {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1rem;
+  }
+
+  .sprite-slot-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.625rem;
+  }
+
+  .sprite-slot-cell {
+    flex: 0 0 auto;
+    width: 9.5rem;
+    max-width: 100%;
+  }
+
+  .sprite-group-card {
+    --sprite-cols: 2;
+    --sprite-gap: 0.5rem;
+    width: fit-content;
+    max-width: 100%;
+  }
+
+  .sprite-group-card-multi {
+    width: 100%;
+  }
+
+  @media (min-width: 640px) {
+    .sprite-group-card {
+      --sprite-gap: 0.625rem;
+    }
+  }
+
+  @container (min-width: 420px) {
+    .sprite-group-card {
+      --sprite-cols: 3;
+    }
+  }
+
+  @container (min-width: 600px) {
+    .sprite-group-card {
+      --sprite-cols: 4;
+    }
+  }
+
+  @container (min-width: 760px) {
+    .sprite-group-card {
+      --sprite-cols: 5;
+    }
+  }
+
+  .sprite-group-card .sprite-slot-grid {
+    display: grid;
+    grid-template-columns: repeat(var(--sprite-cols), minmax(0, 1fr));
+    gap: var(--sprite-gap);
+  }
+
+  .sprite-group-card .sprite-slot-cell {
+    width: auto;
+    min-width: 0;
+  }
+
+  .sprite-group-card:not(.sprite-group-card-multi) .sprite-slot-grid {
+    grid-template-columns: minmax(0, 9.5rem);
+  }
+
+  /* Art gallery: large frames, one below the next, centered on the page. */
+  .art-slot-grid {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1.5rem;
+  }
+
+  .art-slot-card {
+    width: 100%;
+    max-width: 48rem;
+  }
+
+  @media (max-width: 639px) {
+    .sprite-slot-grid {
+      gap: 0.5rem;
+    }
+
+    .sprite-slot-cell {
+      width: 7.75rem;
+    }
+
+    .sprite-group-card:not(.sprite-group-card-multi) .sprite-slot-grid {
+      grid-template-columns: minmax(0, 7.75rem);
+    }
+  }
+
+  /* Six sprites per row: a whole group joins the current row when its boxes
+     fit in the remaining columns; a group that does not fit moves to the next
+     row. Each group card keeps its own header and spans the columns of its
+     boxes. --sprite-span is set per card from its box count, up to 6. */
+  @container (min-width: 840px) {
+    .sprite-group-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 0.625rem;
+      align-items: stretch;
+    }
+
+    .sprite-group-card {
+      grid-column: span var(--sprite-span, 1);
+      width: 100%;
+    }
+
+    .sprite-group-card .sprite-slot-grid {
+      grid-template-columns: repeat(var(--sprite-span, 1), minmax(0, 1fr));
+    }
+
+    /* One box keeps its compact size and fits inside the first column. */
+    .sprite-group-card:not(.sprite-group-card-multi) {
+      padding-left: max(0.5rem, calc((100% - 9.5rem - 2px) / 2));
+      padding-right: max(0.5rem, calc((100% - 9.5rem - 2px) / 2));
+    }
+
+    .sprite-group-card:not(.sprite-group-card-multi) .sprite-slot-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  /* Card highlight slots: a compact wrapping row, capped for focus. */
+  .card-slot-grid {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 1rem;
+  }
+
+  .card-slot-card {
+    flex: 1 1 15.5rem;
+    min-width: 0;
+    max-width: 19rem;
+  }
+
+  /* Optional variants: multiple form images sit side by side and wrap. */
+  .variant-slot-grid {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 1rem;
+  }
+
+  .variant-slot-card {
+    flex: 1 1 9rem;
+    min-width: 0;
+    max-width: 19rem;
+  }
+
+  @media (max-width: 639px) {
+    .variant-slot-card button[title^="Replace"] {
+      gap: 0.25rem;
+      padding-left: 0.5rem;
+      padding-right: 0.5rem;
+      letter-spacing: 0.04em;
+    }
+
+  }
+}
+
+/* --------------------------- Vault grid extras --------------------------- */
+
+/* "Who's that Pokémon?" silhouette for in-progress pages with a preview image. */
+.pokemon-silhouette {
+  filter: brightness(0) saturate(100%) opacity(0.86) drop-shadow(0 8px 10px rgba(0, 0, 0, 0.28));
+}
+
+/* Bookmark ribbon marking the page where the collector stopped. */
+.vault-ribbon {
+  position: absolute;
+  top: 0;
+  left: 0.7rem;
+  z-index: 12;
+  display: flex;
+  height: 2rem;
+  width: 1.3rem;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: 0.3rem;
+  color: #1b2629;
+  background: linear-gradient(180deg, #f6cf8d 0%, #eaa85c 100%);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%);
+  filter: drop-shadow(0 4px 5px rgba(0, 0, 0, 0.4));
+}
+
+.passport-stamp,
+.wing-seal {
+  line-height: 0;
+}
+
+@keyframes stamp-drop {
+  0% {
+    opacity: 0;
+    transform: translateY(-36px) scale(1.3) rotate(-10deg);
+  }
+  25% {
+    opacity: 1;
+    transform: translateY(-16px) scale(1.1) rotate(-4deg);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(3px) scale(0.9) rotate(2deg);
+  }
+  52% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.04) rotate(-1deg);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(1px) scale(0.99) rotate(0deg);
+  }
+  85% {
+    opacity: 0;
+    transform: translateY(-16px) scale(1.04) rotate(2deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-22px) scale(1.06) rotate(3deg);
+  }
+}
+
+@keyframes stamp-settle {
+  0%,
+  70% {
+    opacity: 0;
+  }
+  86%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes stamp-ring {
+  0% {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+  22% {
+    opacity: 0.7;
+    transform: scale(1.52);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+}
+
+@keyframes stamp-ring-inner {
+  0% {
+    opacity: 0;
+    transform: scale(0.82);
+  }
+  25% {
+    opacity: 0.45;
+    transform: scale(1.28);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.54);
+  }
+}
+
+.stamp-press-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+/* PageReader sets these custom properties from src/lib/stampPress.ts. */
+.stamp-press-settle {
+  animation-name: stamp-settle;
+  animation-duration: var(--stamp-press-duration, 1.15s);
+  animation-timing-function: linear;
+  animation-delay: var(--stamp-press-delay, 0.5s);
+  animation-fill-mode: both;
+}
+
+.stamp-press-stamp {
+  width: 124px;
+  height: 124px;
+  flex: none;
+  opacity: 0;
+  animation-name: stamp-drop;
+  animation-duration: var(--stamp-press-duration, 1.15s);
+  animation-timing-function: ease-in-out;
+  animation-delay: var(--stamp-press-delay, 0.5s);
+  animation-fill-mode: both;
+  will-change: transform, opacity;
+}
+
+.stamp-press-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 112px;
+  height: 112px;
+  margin: -56px 0 0 -56px;
+  border: 2px solid;
+  border-radius: 9999px;
+  opacity: 0;
+  pointer-events: none;
+  animation-name: stamp-ring;
+  animation-duration: 0.52s;
+  animation-timing-function: ease-out;
+  animation-delay: var(--stamp-ring-delay, 0.94s);
+  animation-fill-mode: both;
+  will-change: transform, opacity;
+}
+
+.stamp-press-ring-inner {
+  animation-name: stamp-ring-inner;
+  animation-duration: 0.44s;
+  animation-timing-function: ease-out;
+  animation-delay: var(--stamp-ring-inner-delay, 1.02s);
+  animation-fill-mode: both;
+}
+
+/* ------------------------ Holo tilt, shimmer, glow ----------------------- */
+
+.holo-stage {
+  position: relative;
+  perspective: 1100px;
+  isolation: isolate;
+}
+
+.rarity-glow {
+  position: absolute;
+  inset: -12px -8px -6px;
+  z-index: 0;
+  border-radius: 32px;
+  pointer-events: none;
+  filter: blur(18px) saturate(1.2);
+  opacity: 0.8;
+  transform: translate3d(var(--glow-x, 0px), var(--glow-y, 0px), 0) scale(1.04);
+  transition:
+    opacity 300ms ease,
+    transform 220ms ease,
+    filter 300ms ease;
+  will-change: transform, opacity;
+}
+
+.holo-stage[data-rarity='rare'] .rarity-glow {
+  background: radial-gradient(
+    ellipse at 50% 46%,
+    #ffe08a 0%,
+    #f7ba4a 42%,
+    rgba(240, 127, 94, 0.72) 72%,
+    rgba(240, 127, 94, 0) 100%
+  );
+  opacity: 0.82;
+}
+
+.holo-stage[data-rarity='uncommon'] .rarity-glow {
+  background: radial-gradient(
+    ellipse at 50% 46%,
+    #ffffff 0%,
+    #d3e0e8 42%,
+    rgba(151, 173, 186, 0.75) 72%,
+    rgba(151, 173, 186, 0) 100%
+  );
+  opacity: 0.68;
+}
+
+.holo-stage[data-rarity='ultra-rare'] .rarity-glow {
+  background:
+    radial-gradient(
+      ellipse at 24% 38%,
+      rgba(185, 104, 255, 0.98) 0%,
+      rgba(185, 104, 255, 0.55) 38%,
+      rgba(185, 104, 255, 0) 72%
+    ),
+    radial-gradient(
+      ellipse at 76% 62%,
+      rgba(34, 211, 238, 0.98) 0%,
+      rgba(34, 211, 238, 0.55) 38%,
+      rgba(34, 211, 238, 0) 72%
+    ),
+    radial-gradient(
+      ellipse at 50% 50%,
+      #d9b8ff 0%,
+      #a17bff 34%,
+      rgba(45, 212, 255, 0.7) 70%,
+      rgba(45, 212, 255, 0) 100%
+    );
+  opacity: 0.88;
+  filter: blur(18px) saturate(1.35);
+}
+
+.holo-stage[data-rarity='secret-rare'] .rarity-glow {
+  background: conic-gradient(
+    from 210deg at 50% 50%,
+    #ff6b8b 0deg,
+    #ffa86b 52deg,
+    #ffe66b 104deg,
+    #8bf0a4 156deg,
+    #62dcff 208deg,
+    #8fa8ff 260deg,
+    #d38bff 312deg,
+    #ff6b8b 360deg
+  );
+  opacity: 0.84;
+  filter: blur(17px) saturate(1.45);
+}
+
+.holo-stage[data-rarity='promo'] .rarity-glow {
+  background:
+    radial-gradient(
+      ellipse at 24% 38%,
+      rgba(59, 130, 246, 0.98) 0%,
+      rgba(59, 130, 246, 0.55) 38%,
+      rgba(59, 130, 246, 0) 72%
+    ),
+    radial-gradient(
+      ellipse at 76% 62%,
+      rgba(52, 211, 153, 0.98) 0%,
+      rgba(52, 211, 153, 0.55) 38%,
+      rgba(52, 211, 153, 0) 72%
+    ),
+    radial-gradient(
+      ellipse at 50% 50%,
+      #93c5fd 0%,
+      #38bdf8 34%,
+      rgba(52, 211, 153, 0.72) 70%,
+      rgba(52, 211, 153, 0) 100%
+    );
+  opacity: 0.86;
+  filter: blur(18px) saturate(1.35);
+}
+
+.holo-stage:hover .rarity-glow {
+  opacity: 0.98;
+  filter: blur(15px) saturate(1.3);
+}
+
+.holo-stage[data-rarity='uncommon']:hover .rarity-glow {
+  opacity: 0.88;
+}
+
+.holo-stage[data-rarity='ultra-rare']:hover .rarity-glow,
+.holo-stage[data-rarity='promo']:hover .rarity-glow {
+  filter: blur(15px) saturate(1.4);
+}
+
+.holo-stage[data-rarity='secret-rare']:hover .rarity-glow {
+  opacity: 0.96;
+  filter: blur(15px) saturate(1.5);
+}
+
+.holo-stage[data-holo-active='true'] .rarity-glow {
+  transition:
+    opacity 220ms ease,
+    transform 90ms linear,
+    filter 220ms ease;
+}
+
+.holo-tilt {
+  position: relative;
+  z-index: 1;
+  transform-style: preserve-3d;
+  transform: rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.holo-stage[data-holo-active='true'] .holo-tilt {
+  transition: transform 90ms linear;
+}
+
+.holo-shimmer {
+  z-index: 3;
+  opacity: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(
+      circle at var(--holo-x, 50%) var(--holo-y, 50%),
+      rgba(255, 255, 255, 0.62) 0%,
+      rgba(255, 255, 255, 0.18) 16%,
+      rgba(255, 255, 255, 0) 40%
+    ),
+    linear-gradient(
+      115deg,
+      rgba(255, 255, 255, 0) 22%,
+      rgba(143, 183, 201, 0.22) 36%,
+      rgba(240, 127, 94, 0.2) 46%,
+      rgba(228, 181, 108, 0.26) 56%,
+      rgba(255, 255, 255, 0.14) 64%,
+      rgba(255, 255, 255, 0) 78%
+    );
+  background-size:
+    100% 100%,
+    240% 240%;
+  background-position:
+    0 0,
+    calc(var(--holo-x, 50%) * 1.3) calc(var(--holo-y, 50%) * 1.3);
+  mix-blend-mode: screen;
+  transition: opacity 260ms ease;
+}
+
+.holo-stage[data-holo-active='true'] .holo-shimmer,
+.holo-stage:hover .holo-shimmer {
+  opacity: 0.92;
+}
+
+/* ---------------------------- 3D sheet flips ---------------------------- */
+
+.flip-stage {
+  perspective: 2300px;
+  perspective-origin: 50% 42%;
+}
+
+.flip-sheet {
+  z-index: 20;
+  transform-origin: left center;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  will-change: transform;
+}
+
+.flip-stage[data-turn='next'] .flip-sheet[data-exiting='true'] {
+  z-index: 30;
+}
+
+.flip-stage[data-turn='next'] .flip-sheet[data-exiting='false'] {
+  z-index: 20;
+}
+
+.flip-stage[data-turn='prev'] .flip-sheet[data-exiting='true'] {
+  z-index: 10;
+}
+
+.flip-stage[data-turn='prev'] .flip-sheet[data-exiting='false'] {
+  z-index: 30;
+}
+
+.flip-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    to right,
+    rgba(0, 0, 0, 0.62) 0%,
+    rgba(0, 0, 0, 0.26) 20%,
+    rgba(0, 0, 0, 0.06) 52%,
+    rgba(255, 255, 255, 0.055) 84%,
+    rgba(0, 0, 0, 0.1) 100%
+  );
+}
+
+.page-sheet {
+  background-color: #0b1315;
+  background-image:
+    radial-gradient(1100px 560px at 86% 0%, rgba(92, 139, 158, 0.2) 0%, rgba(92, 139, 158, 0) 62%),
+    radial-gradient(820px 480px at -6% 16%, rgba(196, 116, 76, 0.13) 0%, rgba(196, 116, 76, 0) 60%),
+    radial-gradient(820px 480px at 50% 108%, rgba(84, 124, 108, 0.14) 0%, rgba(84, 124, 108, 0) 64%);
+}
+
+/* ------------------------------ Binder view ------------------------------ */
+
+.binder-book-wrap {
+  width: 100%;
+  overflow-x: clip;
+}
+
+.binder-layout {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(0.3rem, 1.4vw, 0.9rem);
+  width: 100%;
+}
+
+.binder-book {
+  flex: 1 1 680px;
+  width: 100%;
+  min-width: 0;
+  max-width: 680px;
+  padding-left: 0.52rem;
+}
+
+.binder-stage {
+  position: relative;
+  perspective-origin: 45% 48%;
+}
+
+.binder-sheet {
+  border-radius: 22px;
+  border: 1px solid rgba(143, 183, 201, 0.18);
+  background: linear-gradient(150deg, #1a282c 0%, #10191c 55%, #162226 100%);
+  box-shadow:
+    0 30px 60px -38px rgba(0, 0, 0, 0.95),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.35);
+  padding: clamp(0.85rem, 2.4vw, 1.45rem) clamp(0.65rem, 2vw, 1.25rem)
+    clamp(0.9rem, 2.6vw, 1.55rem) clamp(1.05rem, 2.8vw, 1.65rem);
+}
+
+.binder-sheet::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    115deg,
+    rgba(255, 255, 255, 0.05) 0%,
+    rgba(255, 255, 255, 0) 30%,
+    rgba(255, 255, 255, 0) 72%,
+    rgba(143, 183, 201, 0.05) 100%
+  );
+}
+
+.binder-ring {
+  position: absolute;
+  left: clamp(-0.6rem, -1.2vw, -0.46rem);
+  z-index: 40;
+  width: clamp(0.86rem, 2.2vw, 1.12rem);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(circle at 35% 30%, #f4f7f8, #a9b8bf 38%, #51636b 72%, #26343a);
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.6),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+
+.binder-ring::after {
+  content: '';
+  position: absolute;
+  inset: 26%;
+  border-radius: 50%;
+  background: #0f171a;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+.binder-ring-1 {
+  top: 14%;
+}
+
+.binder-ring-2 {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.binder-ring-3 {
+  bottom: 14%;
+}
+
+.binder-grid {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(0.45rem, 1.5vw, 0.9rem);
+}
+
+.binder-pocket {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  border-radius: clamp(8px, 1.9vw, 14px);
+  border: 1px solid rgba(166, 197, 210, 0.3);
+  background: linear-gradient(155deg, rgba(143, 183, 201, 0.13), rgba(255, 255, 255, 0.035) 42%, rgba(143, 183, 201, 0.07));
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.25),
+    inset 0 -2px 4px rgba(0, 0, 0, 0.32),
+    0 2px 5px rgba(0, 0, 0, 0.25);
+}
+
+.binder-pocket-empty {
+  border-color: rgba(143, 183, 201, 0.14);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.012));
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.07),
+    inset 0 -1px 3px rgba(0, 0, 0, 0.25);
+}
+
+.binder-card-image {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  padding: clamp(0.18rem, 0.9vw, 0.42rem);
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.45));
+}
+
+.binder-shimmer {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, rgba(255, 255, 255, 0.04) 20%, rgba(255, 255, 255, 0.12) 35%, rgba(255, 255, 255, 0.04) 50%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+
+.binder-pocket-shine {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    118deg,
+    rgba(255, 255, 255, 0.26) 0%,
+    rgba(255, 255, 255, 0.06) 13%,
+    rgba(255, 255, 255, 0) 30%,
+    rgba(255, 255, 255, 0) 72%,
+    rgba(255, 255, 255, 0.07) 86%,
+    rgba(255, 255, 255, 0.18) 100%
+  );
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.binder-text-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  width: calc(100% - 0.7rem);
+  height: calc(100% - 0.7rem);
+  padding: 0.4rem;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: linear-gradient(160deg, #24353b, #152125);
+  text-align: center;
+}
+
+.binder-text-eyebrow {
+  font-size: clamp(6px, 1.35vw, 9.5px);
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: #a8a99f;
+}
+
+.binder-text-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  font-family: 'Fraunces Variable', Fraunces, Georgia, serif;
+  font-size: clamp(9px, 2.1vw, 16px);
+  font-weight: 600;
+  line-height: 1.15;
+  color: #f6efe2;
+}
+
+.binder-fallback {
+  padding: 0.3rem;
+  font-size: 8px;
+  text-align: center;
+  color: #8e9892;
+}
+
+/* Respect reduced-motion preferences for scroll and smooth UI feedback. */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto !important;
+  }
+
+  .holo-tilt {
+    transform: none !important;
+  }
+
+  .holo-shimmer {
+    opacity: 0 !important;
+  }
+
+  .stamp-press-stamp,
+  .stamp-press-settle,
+  .stamp-press-ring,
+  .stamp-press-ring-inner {
+    animation-delay: 0s !important;
+  }
+}
+
+@layer components {
+  /* Transparent checker behind cut sprite frames in the Sprite Studio. */
+  .sprite-checker {
+    background-color: #162428;
+    background-image:
+      linear-gradient(
+        45deg,
+        rgba(255, 255, 255, 0.07) 25%,
+        transparent 25%,
+        transparent 75%,
+        rgba(255, 255, 255, 0.07) 75%
+      ),
+      linear-gradient(
+        45deg,
+        rgba(255, 255, 255, 0.07) 25%,
+        transparent 25%,
+        transparent 75%,
+        rgba(255, 255, 255, 0.07) 75%
+      );
+    background-size: 12px 12px;
+    background-position: 0 0, 6px 6px;
+  }
+}
